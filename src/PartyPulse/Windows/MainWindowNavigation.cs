@@ -25,6 +25,7 @@ internal enum MainPage
     Finance,
     Users,
     MyAccount,
+    Gifts,
 }
 
 public enum MainSubtab
@@ -103,9 +104,27 @@ public enum MainSubtab
     VipArrivalTracker,
     DjsPaymentHistory,
     GiveawayWinners,
+    GiftsCreate,
+    GiftsGive,
 }
 
 internal sealed record MainSubtabDefinition(MainSubtab Id, string Label);
+
+internal static class GiftNavigation
+{
+    public static readonly MainSubtabDefinition[] Subtabs =
+    [
+        new(MainSubtab.GiftsCreate, "Create"),
+        new(MainSubtab.GiftsGive, "Give"),
+    ];
+
+    public static bool CanOpen(MainSubtab subtab, bool canCreate, bool canGive) => subtab switch
+    {
+        MainSubtab.GiftsCreate => canCreate,
+        MainSubtab.GiftsGive => canGive,
+        _ => false,
+    };
+}
 
 internal sealed class MainWindowNavigationState
 {

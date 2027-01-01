@@ -37,8 +37,10 @@ public sealed class CourtTabRenderer(Plugin plugin)
     private string previewCollectorMode = string.Empty;
     private decimal loadedCourtKeepPercentage = -1m;
     private float courtKeepPercentage;
-    private int prepayGil;
+    private int targetBalanceGil;
+    private bool balanceOnly;
     private long selectedAccountId;
+    private readonly CourtAccountantHistoryRenderer accountantHistory = new();
     private long pendingCancelSaleId;
     private bool openCancelSalePopup;
     private bool pendingSaleRequiresRefund;
@@ -57,7 +59,7 @@ public sealed class CourtTabRenderer(Plugin plugin)
         plugin.EnsureTimedMacrosLoaded(venue);
 
         var snapshot = plugin.Court.GetSnapshot(venue);
-        var busy = plugin.Court.IsBusy(venue.ProfileId);
+        var busy = plugin.Court.IsBusy(venue.ProfileId) || plugin.IsStartingCourtTrade;
 
         ImGui.BeginDisabled(busy);
         if (ImGui.Button("Refresh Court Services"))
@@ -561,9 +563,9 @@ public sealed class CourtTabRenderer(Plugin plugin)
                     : "Settle as: Venue finance");
         }
 
-        ImGui.TextDisabled(
-            "Preview first. Creating the settlement only reserves the source rows; " +
-            "Dropbox starts only when you click Execute with Dropbox below.");
+        ImGui.TextWrapped(
+            "Preview first. Creating the settlement reserves the entries. " +
+            "The payer can start Dropbox from the Transactions tab.");
 
         if (!plugin.TargetProvider.TryGetCurrentTarget(out var target, out var targetError))
         {
@@ -764,82 +766,123 @@ public sealed class CourtTabRenderer(Plugin plugin)
         CourtManagementViewResponse view,
         bool busy)
     {
-        foreach (var account in view.AccountantAccounts)
-        {
-            ImGui.TextUnformatted(
-                $"{account.AccountantDisplayName}: standing {account.StandingBalanceGil:N0} gil; " +
-                $"unpaid salary {account.UnpaidSalaryGil:N0} gil" +
-                (account.CanReceiveSettlements ? string.Empty : " (legacy balance only)"));
-        }
-
         if (view.AccountantAccounts.Count == 0)
         {
+            ImGui.TextDisabled("No Court accountants are available.");
             return;
         }
 
-        if (selectedAccountId == 0 ||
-            view.AccountantAccounts.All(account => account.AccountantAccountId != selectedAccountId))
+        ImGui.Spacing();
+        var selected = view.AccountantAccounts.FirstOrDefault(a => a.AccountantAccountId == selectedAccountId)
+                       ?? CourtAccountantPayments.FirstPendingAccount(view)
+                       ?? view.AccountantAccounts[0];
+        if (view.AccountantAccounts.Count == 1)
         {
-            selectedAccountId = view.AccountantAccounts[0].AccountantAccountId;
+            ImGui.TextUnformatted($"Accountant    {selected.AccountantDisplayName}");
         }
-
-        var selected = view.AccountantAccounts.First(
-            account => account.AccountantAccountId == selectedAccountId);
-        if (ImGui.BeginCombo("Accountant", selected.AccountantDisplayName))
+        else if (ImGui.BeginCombo("Accountant", selected.AccountantDisplayName))
         {
             foreach (var account in view.AccountantAccounts)
             {
-                var isSelected = account.AccountantAccountId == selectedAccountId;
-                if (ImGui.Selectable(account.AccountantDisplayName, isSelected))
-                {
-                    selectedAccountId = account.AccountantAccountId;
-                }
-
+                var isSelected = account.AccountantAccountId == selected.AccountantAccountId;
+                var pending = view.Transactions.Any(t => CourtAccountantPayments.IsPendingFor(t, account.AccountantAccountId));
+                var label = account.AccountantDisplayName + (pending ? " (pending payment)" : string.Empty);
+                if (ImGui.Selectable($"{label}##account-{account.AccountantAccountId}", isSelected))
+                    selected = account;
                 if (isSelected)
-                {
                     ImGui.SetItemDefaultFocus();
-                }
             }
-
             ImGui.EndCombo();
         }
 
-        if (!plugin.TargetProvider.TryGetCurrentTarget(out var target, out var targetError))
+        if (selectedAccountId != selected.AccountantAccountId)
         {
-            ImGui.TextDisabled(targetError);
+            selectedAccountId = selected.AccountantAccountId;
+            targetBalanceGil = 0;
+            balanceOnly = false;
+        }
+
+        var balance = selected.StandingBalanceGil;
+        ImGui.TextColored(balance < 0 ? DueColor : AvailableColor, CourtAccountantPayments.DescribeBalance(balance));
+        if (!selected.CanReceiveSettlements)
+            ImGui.TextDisabled("This former accountant can only settle the existing balance.");
+
+        DrawAccountantPayments(venue, view, selected, busy);
+        accountantHistory.Draw(venue, view, selected);
+    }
+
+    private void DrawAccountantPayments(
+        VenueConnectionConfiguration venue,
+        CourtManagementViewResponse view,
+        CourtAccountantSummary selected,
+        bool busy)
+    {
+        var balance = selected.StandingBalanceGil;
+        var hasPendingPayment = false;
+        foreach (var transaction in view.Transactions)
+        {
+            if (!CourtAccountantPayments.IsPendingFor(transaction, selectedAccountId))
+                continue;
+
+            hasPendingPayment = true;
+            ImGui.Separator();
+            DrawAccountantTransaction(venue, selected, transaction, busy);
+        }
+
+        if (hasPendingPayment)
+        {
+            targetBalanceGil = 0;
+            balanceOnly = false;
+            if (selected.UnpaidSalaryGil != 0)
+                ImGui.TextUnformatted($"Salary outside pending payments    {selected.UnpaidSalaryGil:N0} gil");
+            ImGui.TextWrapped("This account can receive a new payment once all pending payments are confirmed or cancelled.");
             return;
         }
 
-        ImGui.TextUnformatted($"Trade target: {target!.DisplayName}");
-        if (view.Capabilities.CanFinance)
+        ImGui.TextUnformatted($"Accountant's unpaid salary    {selected.UnpaidSalaryGil:N0} gil");
+        var canPrepay = view.Capabilities.CanFinance && selected.CanReceiveSettlements;
+        if (!canPrepay && balance == 0)
+            return;
+
+        ImGui.Separator();
+        if (plugin.TargetProvider.TryGetCurrentTarget(out var target, out var targetError))
+            ImGui.TextUnformatted($"Trade target    {target!.DisplayName}");
+        else
+            ImGui.TextDisabled(targetError);
+
+        if (balance == 0)
+            balanceOnly = false;
+
+        if (canPrepay && balance != 0)
         {
-            ImGui.InputInt("Prepay gil", ref prepayGil);
-            prepayGil = Math.Max(0, prepayGil);
-            ImGui.TextDisabled($"Prepay amount: {prepayGil:N0} gil.");
-            ImGui.BeginDisabled(busy || !selected.CanReceiveSettlements);
-            if (ImGui.Button("Prepay accountant + unpaid salary"))
-            {
-                plugin.CreateCourtAccountantPrepay(
-                    venue,
-                    new CreateCourtAccountantPrepayRequest(
-                        selectedAccountId,
-                        target.CharacterName,
-                        target.WorldName,
-                        prepayGil,
-                        null));
-            }
-            ImGui.EndDisabled();
+            if (ImGui.RadioButton("Top up + outstanding", !balanceOnly))
+                balanceOnly = false;
+            ImGui.SameLine();
+            if (ImGui.RadioButton(balance > 0 ? "Return club funds" : "Balance only", balanceOnly))
+                balanceOnly = true;
         }
 
-        if (view.Capabilities.CanFinance)
+        if (canPrepay && !balanceOnly)
         {
-            ImGui.SameLine();
+            DrawAccountantPrepay(venue, selected, target, busy);
+            return;
         }
-        ImGui.BeginDisabled(busy || selected.StandingBalanceGil == 0);
-        if (ImGui.Button("Finalize standing balance"))
+
+        if (balance == long.MinValue)
+        {
+            ImGui.TextColored(UnavailableColor, "The payment exceeds the supported amount.");
+            return;
+        }
+
+        var direction = balance > 0 ? "accountant_to_finance" : "finance_to_accountant";
+        ImGui.TextWrapped("This clears the balance. Any unpaid salary stays outstanding.");
+        DrawPaymentTotal(direction, Math.Abs(balance));
+        ImGui.BeginDisabled(busy || target is null);
+        if (ImGui.Button("Create balance-only payment") && target is not null)
         {
             plugin.CreateCourtAccountantFinalization(
                 venue,
+                selected,
                 new CreateCourtAccountantFinalizationRequest(
                     selectedAccountId,
                     target.CharacterName,
@@ -849,6 +892,121 @@ public sealed class CourtTabRenderer(Plugin plugin)
         ImGui.EndDisabled();
     }
 
+    private void DrawAccountantPrepay(
+        VenueConnectionConfiguration venue,
+        CourtAccountantSummary account,
+        PlayerIdentity? target,
+        bool busy)
+    {
+        ImGui.SetNextItemWidth(180f);
+        ImGui.InputInt("Top up to (gil)", ref targetBalanceGil, 0, 0);
+        targetBalanceGil = Math.Max(0, targetBalanceGil);
+        if (!CourtAccountantPayments.TryPreview(account, targetBalanceGil, out var preview))
+        {
+            ImGui.TextColored(UnavailableColor, "The payment exceeds the supported amount.");
+            return;
+        }
+
+        if (targetBalanceGil == 0)
+            ImGui.TextWrapped("Enter the total you want the accountant to hold for staff payouts. Leave at zero to pay only what the club owes.");
+        else if (preview.TopUpGil == 0)
+            ImGui.TextWrapped("The accountant already holds at least this amount. No top-up is needed.");
+
+        if (preview.TradeAmountGil == 0)
+            return;
+
+        DrawPrepayBreakdown(preview.ReimbursementGil, account.UnpaidSalaryGil, preview.TopUpGil);
+        DrawPaymentTotal("finance_to_accountant", preview.TradeAmountGil);
+        DrawBalanceAfter(preview.BalanceAfterGil);
+
+        ImGui.BeginDisabled(busy || target is null);
+        if (ImGui.Button("Create pending payment") && target is not null)
+        {
+            plugin.CreateCourtAccountantPrepay(
+                venue,
+                account,
+                new CreateCourtAccountantPrepayRequest(
+                    account.AccountantAccountId,
+                    target.CharacterName,
+                    target.WorldName,
+                    preview.PrepayGil,
+                    null));
+        }
+        ImGui.EndDisabled();
+    }
+
+    private static void DrawPrepayBreakdown(decimal reimbursement, long salary, decimal topUp) =>
+        ImGui.TextWrapped($"{reimbursement:N0} reimbursement + {salary:N0} salary + {topUp:N0} top-up");
+
+    private static void DrawPaymentTotal(string direction, long amountGil)
+    {
+        ImGui.TextColored(DueColor, CourtAccountantPayments.DescribeTrade(direction, amountGil));
+        if (amountGil > int.MaxValue)
+            ImGui.TextWrapped("This amount exceeds the Dropbox limit. You would need to trade manually.");
+    }
+
+    private static void DrawBalanceAfter(decimal balance) =>
+        ImGui.TextWrapped($"After confirmation    {CourtAccountantPayments.DescribeBalance(balance)}");
+
+    private void DrawAccountantTransaction(
+        VenueConnectionConfiguration venue,
+        CourtAccountantSummary? account,
+        CourtTransactionSummary transaction,
+        bool busy)
+    {
+        ImGui.PushID($"court-tx-{transaction.TransactionId}");
+        var prepay = transaction.TransactionType == "accountant_prepay";
+        var title = prepay ? "Accountant payment" : "Balance-only payment";
+        ImGui.TextUnformatted($"#{transaction.TransactionId}  {title}  ({transaction.Status})");
+        var trade = CourtAccountantPayments.DescribeTrade(transaction.TradeDirection, transaction.TradeAmountGil);
+        if (transaction.Status == "pending")
+            ImGui.TextColored(DueColor, trade);
+        else
+            ImGui.TextDisabled(trade);
+        if (transaction.TradeTargetCharacterName is not null)
+            ImGui.TextUnformatted($"Recipient    {transaction.TradeTargetCharacterName} @ {transaction.TradeTargetWorldName}");
+
+        if (prepay)
+        {
+            // Older prepays may have reimbursed only part of the balance.
+            var reimbursement = Math.Min(transaction.RequestedPrepayGil, Math.Max(0m, -(decimal)transaction.StandingBalanceBeforeGil));
+            DrawPrepayBreakdown(reimbursement, transaction.SalaryGil, transaction.RequestedPrepayGil - reimbursement);
+        }
+
+        if (transaction.Status == "pending")
+        {
+            var stale = CourtAccountantPayments.IsStaleFinalization(transaction, account);
+            if (stale)
+            {
+                ImGui.TextColored(UnavailableColor, "The balance changed. This payment can no longer be confirmed.");
+                ImGui.TextWrapped("Check whether gil already changed hands before cancelling and creating another payment.");
+            }
+            else
+            {
+                if (account is not null)
+                {
+                    if (account.StandingBalanceGil != transaction.StandingBalanceBeforeGil)
+                        ImGui.TextColored(DueColor, "The balance changed since this payment was created. Check the total.");
+                    DrawBalanceAfter((decimal)account.StandingBalanceGil + transaction.LedgerDeltaGil);
+                }
+
+                if (!transaction.CanConfirm)
+                {
+                    var payer = transaction.TradeDirection == "accountant_to_finance"
+                        ? transaction.StaffCharacterName
+                        : transaction.CollectorCharacterName;
+                    ImGui.TextWrapped($"Waiting for {payer ?? "the payer"} to complete and confirm the trade.");
+                }
+                else if (transaction.TradeAmountGil > int.MaxValue)
+                    ImGui.TextWrapped("Trade manually and confirm after the full amount is paid. This exceeds the Dropbox limit.");
+                else
+                    ImGui.TextWrapped("Target the recipient for Dropbox. Confirm only after the full amount has been traded.");
+            }
+            DrawPendingTransactionActions(venue, transaction, busy, stale);
+        }
+        ImGui.PopID();
+    }
+
     private void DrawTransactions(
         VenueConnectionConfiguration venue,
         CourtManagementViewResponse view,
@@ -856,6 +1014,13 @@ public sealed class CourtTabRenderer(Plugin plugin)
     {
         foreach (var transaction in view.Transactions.Take(100))
         {
+            if (CourtAccountantPayments.IsAccountantPayment(transaction))
+            {
+                var account = view.AccountantAccounts.FirstOrDefault(a => a.AccountantAccountId == transaction.AccountantAccountId);
+                DrawAccountantTransaction(venue, account, transaction, busy);
+                continue;
+            }
+
             ImGui.PushID($"court-tx-{transaction.TransactionId}");
             ImGui.TextUnformatted(
                 $"#{transaction.TransactionId} {transaction.TransactionType} — " +
@@ -881,7 +1046,8 @@ public sealed class CourtTabRenderer(Plugin plugin)
     private void DrawPendingTransactionActions(
         VenueConnectionConfiguration venue,
         CourtTransactionSummary transaction,
-        bool busy)
+        bool busy,
+        bool stale = false)
     {
         if (transaction.TradeAmountGil == 0)
         {
@@ -889,10 +1055,10 @@ public sealed class CourtTabRenderer(Plugin plugin)
                 "No trade is required; the designated confirmer finalizes the accounting entries.");
         }
 
-        if (transaction.CanExecuteTrade)
+        var showDropbox = transaction.CanExecuteTrade && transaction.TradeAmountGil is > 0 and <= int.MaxValue;
+        if (showDropbox)
         {
-            ImGui.SameLine();
-            ImGui.BeginDisabled(busy);
+            ImGui.BeginDisabled(busy || stale);
             if (ImGui.SmallButton("Execute with Dropbox"))
             {
                 plugin.ExecuteCourtTransactionTrade(venue, transaction);
@@ -902,8 +1068,9 @@ public sealed class CourtTabRenderer(Plugin plugin)
 
         if (transaction.CanConfirm)
         {
-            ImGui.SameLine();
-            ImGui.BeginDisabled(busy);
+            if (showDropbox)
+                ImGui.SameLine();
+            ImGui.BeginDisabled(busy || stale);
             var confirmLabel = transaction.TradeAmountGil == 0
                 ? "Finalize accounting"
                 : "Confirm Trade Success";
@@ -916,7 +1083,8 @@ public sealed class CourtTabRenderer(Plugin plugin)
 
         if (transaction.CanCancel)
         {
-            ImGui.SameLine();
+            if (showDropbox || transaction.CanConfirm)
+                ImGui.SameLine();
             ImGui.BeginDisabled(busy);
             if (ImGui.SmallButton("Cancel pending"))
             {
@@ -1070,7 +1238,7 @@ public sealed class CourtTabRenderer(Plugin plugin)
 
         ImGui.TextWrapped(
             $"Cancel pending Court transaction #{pendingCancelTransactionId}? " +
-            "Reserved sales and salary entries will be released for a new settlement.");
+            "This releases any reserved sales and salary entries. Cancelling cannot return gil already traded.");
         ImGui.InputText("Reason##CourtTransaction", ref cancelReason, 255);
         ImGui.BeginDisabled(busy);
         if (ImGui.Button("Confirm transaction cancellation"))
@@ -1139,7 +1307,8 @@ public sealed class CourtTabRenderer(Plugin plugin)
         loadedCourtKeepPercentage = -1m;
         courtKeepPercentage = 0f;
         plugin.ClearCourtStaffSettlementPreview(venue);
-        prepayGil = 0;
+        targetBalanceGil = 0;
+        balanceOnly = false;
         ClearPendingSaleCancellation();
         openCancelSalePopup = false;
         pendingCancelTransactionId = 0;

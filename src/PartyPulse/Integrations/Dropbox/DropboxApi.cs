@@ -96,6 +96,49 @@ public sealed class DropboxApi : ExternalPluginIpcClient
             "begin the Dropbox trade queue",
             beginTradingQueue.InvokeAction);
 
+    internal PluginIntegrationResult StopGiftTrade() =>
+        ExecutePluginCall("stop the opening gift queue", () =>
+        {
+            var stop = PluginInterface.GetIpcSubscriber<object>("Dropbox.Stop");
+            if (!stop.HasAction)
+                throw ContractFailure("DROPBOX_STOP_UNAVAILABLE", "Stop the queue in /dropbox before cancelling.");
+            stop.InvokeAction();
+        });
+
+    internal PluginIntegrationResult BeginGiftTrade(Gifts.GiftBundle bundle)
+    {
+        var ready = EnsureNotBusy();
+        if (!ready.Success)
+            return ready;
+
+        return ExecutePluginCall("queue the opening gift", () =>
+        {
+            if (!beginTradingQueue.HasAction)
+                throw ContractFailure("DROPBOX_BEGIN_UNAVAILABLE", "The Dropbox trade endpoint is unavailable.");
+
+            // Dropbox copies the selections into trade tasks synchronously. Isolate the
+            // gift from any manual selections and restore them even on a partial failure.
+            var selections = GetItemQuantities();
+            var previous = new DictionaryEntry[selections.Count];
+            selections.CopyTo(previous, 0);
+            try
+            {
+                selections.Clear();
+                foreach (var item in bundle.Items)
+                    SetItemQuantity(item.ItemId, item.Hq, item.Quantity);
+                if (bundle.Gil > 0)
+                    SetItemQuantity(1, false, bundle.Gil);
+                beginTradingQueue.InvokeAction();
+            }
+            finally
+            {
+                selections.Clear();
+                foreach (var entry in previous)
+                    selections.Add(entry.Key, entry.Value);
+            }
+        });
+    }
+
     private IDictionary GetItemQuantities()
     {
         Type? itemQueueType = null;

@@ -29,19 +29,19 @@ public sealed class PartyFinderCoordinator(
     private static readonly TimeSpan PlanLifetime = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan SettingsInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan BackgroundPublicationInterval = TimeSpan.FromMinutes(1);
+    private readonly Dictionary<Guid, VenuePolicy> policies = new();
     private readonly Dictionary<(Guid ProfileId, long OpeningId), OpeningState> states = new();
     private readonly PartyFinderStartReminder reminder = new();
     private DateTimeOffset nextDiscoveryAt;
 
-    public PartyFinderDevSettings? GetSettings(VenueConnectionConfiguration venue, long openingId) =>
-        Find(venue, openingId)?.Settings;
+    public PartyFinderDevSettings? GetSettings(VenueConnectionConfiguration venue) =>
+        policies.GetValueOrDefault(venue.ProfileId)?.Settings;
 
-    public bool IsSettingsBusy(VenueConnectionConfiguration venue, long openingId) =>
-        Find(venue, openingId) is { SettingsBusy: true } or { SettingsToSave: not null } or
-            { Settings: null, Pending: not null };
+    public bool IsSettingsBusy(VenueConnectionConfiguration venue) =>
+        policies.GetValueOrDefault(venue.ProfileId)?.Pending is not null;
 
-    public string? GetSettingsMessage(VenueConnectionConfiguration venue, long openingId) =>
-        Find(venue, openingId)?.SettingsMessage;
+    public string? GetSettingsMessage(VenueConnectionConfiguration venue) =>
+        policies.GetValueOrDefault(venue.ProfileId)?.Message;
 
     public PartyFinderDevPollResponse? GetPlan(VenueConnectionConfiguration venue, long openingId) =>
         Find(venue, openingId) is { Plan: not null } state &&
@@ -49,26 +49,20 @@ public sealed class PartyFinderCoordinator(
             ? state.Plan
             : null;
 
-    public void EnsureSettingsLoaded(VenueConnectionConfiguration venue, long openingId)
+    public void EnsureSettingsLoaded(VenueConnectionConfiguration venue)
     {
-        var state = GetOrCreate(venue, openingId);
-        if (state.Pending is not null || DateTimeOffset.UtcNow < state.NextSettingsAt)
+        var policy = GetPolicy(venue);
+        if (policy.Pending is not null || DateTimeOffset.UtcNow < policy.NextLoadAt)
             return;
 
-        StartSettingsRequest(state, HttpMethod.Get, null);
+        StartSettingsRequest(venue, policy, null);
     }
 
-    public void SaveSettings(VenueConnectionConfiguration venue, long openingId, PartyFinderDevSettings settings)
+    public void SaveSettings(VenueConnectionConfiguration venue, PartyFinderDevSettings settings)
     {
-        var state = GetOrCreate(venue, openingId);
-        if (state.Pending is not null)
-        {
-            state.SettingsToSave = settings;
-            state.SettingsMessage = "Saving Party Finder settings…";
-            return;
-        }
-
-        StartSettingsRequest(state, HttpMethod.Put, settings);
+        var policy = GetPolicy(venue);
+        if (policy.Pending is null)
+            StartSettingsRequest(venue, policy, settings);
     }
 
     public void Report(VenueConnectionConfiguration venue, long openingId, PartyFinderDevEventRequest report)
@@ -114,6 +108,27 @@ public sealed class PartyFinderCoordinator(
             }
         }
 
+        // Managers can edit a venue even when it has no current or scheduled opening.
+        foreach (var policy in policies.Values)
+        {
+            if (policy.Pending is not { IsCompleted: true } pending)
+                continue;
+
+            var result = pending.GetAwaiter().GetResult();
+            policy.Pending = null;
+            // A newer poll can finish while the templates tab is refreshing.
+            if (!policy.Saving && policy.RequestRevision != policy.Revision)
+                continue;
+            if (result.Value is { } settings)
+            {
+                ApplySettings(policy, settings);
+                policy.Message = policy.Saving ? "Party Finder settings saved for all openings." : null;
+            }
+            else
+                policy.Message = result.Failure?.Message;
+            policy.Saving = false;
+        }
+
         foreach (var state in states.Values)
         {
             if (state.Pending is { IsCompleted: true })
@@ -130,7 +145,8 @@ public sealed class PartyFinderCoordinator(
                 state.Remind = false;
                 var snapshot = publications.GetSnapshot(state.Venue);
                 var serverNow = snapshot.EstimatedServerNow;
-                if (!isRecruiting && runningProfileId is null && state.Venue.IsRegistered &&
+                if (state.Policy.Settings?.NotifyAtVenue == true && !state.Policy.Saving &&
+                    !isRecruiting && runningProfileId is null && state.Venue.IsRegistered &&
                     snapshot.View is { Capabilities.CanUsePartyFinder: true } view &&
                     view.Openings.FirstOrDefault(opening => opening.OpeningId == state.OpeningId) is { } reminderOpening &&
                     reminderOpening.OpensAt.AddHours(-1) <= serverNow && serverNow < reminderOpening.ClosesAt &&
@@ -138,13 +154,6 @@ public sealed class PartyFinderCoordinator(
                 {
                     reminder.TryRemind(state.Venue.VenueId, state.OpeningId, identity, notify, state.Venue.DisplayLabel);
                 }
-            }
-
-            if (state.SettingsToSave is { } settings)
-            {
-                state.SettingsToSave = null;
-                StartSettingsRequest(state, HttpMethod.Put, settings);
-                continue;
             }
 
             while (state.Events.TryPeek(out var queued) && queued.Identity != identity)
@@ -155,7 +164,7 @@ public sealed class PartyFinderCoordinator(
                 continue;
             }
 
-            if (now < state.NextPollAt)
+            if (now < state.NextPollAt || state.Policy.Saving)
                 continue;
 
             var atVenue = state.Opening is { } opening &&
@@ -176,52 +185,63 @@ public sealed class PartyFinderCoordinator(
 
     public void Clear()
     {
+        policies.Clear();
         states.Clear();
         nextDiscoveryAt = default;
     }
 
     public void RemoveProfile(Guid profileId)
     {
+        policies.Remove(profileId);
         foreach (var key in states.Keys.Where(key => key.ProfileId == profileId).ToArray())
             states.Remove(key);
     }
 
-    private void StartSettingsRequest(OpeningState state, HttpMethod method, PartyFinderDevSettings? settings)
+    private void StartSettingsRequest(VenueConnectionConfiguration venue, VenuePolicy policy, PartyFinderDevSettings? settings)
     {
         if (!identities.TryGetCurrent(out var identity, out _) || identity is null)
             return;
 
-        state.NextSettingsAt = DateTimeOffset.UtcNow.Add(SettingsInterval);
-        state.SettingsBusy = true;
-        state.SettingsMessage = null;
-        var request = SendAsync<PartyFinderDevSettings>(state, identity, method, "settings", settings, ValidSettings);
-        SetPending(state, request, result =>
+        policy.NextLoadAt = DateTimeOffset.UtcNow.Add(SettingsInterval);
+        policy.Saving = settings is not null;
+        policy.RequestRevision = policy.Revision;
+        policy.Message = policy.Saving ? "Saving Party Finder settings…" : null;
+        policy.Pending = SendAsync<PartyFinderDevSettings>(venue, identity,
+            policy.Saving ? HttpMethod.Put : HttpMethod.Get, "settings", settings, ValidSettings);
+    }
+
+    private void ApplySettings(VenuePolicy policy, PartyFinderDevSettings settings)
+    {
+        if (policy.Settings == settings && !policy.Saving)
+            return;
+
+        policy.Settings = settings;
+        policy.Revision++;
+        foreach (var state in states.Values)
         {
-            state.SettingsBusy = false;
-            if (result.Success)
-            {
-                state.Settings = result.Value;
-                if (method == HttpMethod.Put)
-                {
-                    state.SettingsMessage = "Party Finder settings saved.";
-                    state.Plan = null;
-                    state.NextPollAt = default;
-                }
-            }
-            else
-            {
-                state.SettingsMessage = result.Failure?.Message;
-            }
-        });
+            if (state.Policy != policy)
+                continue;
+            state.Plan = null;
+            state.Remind = false;
+            state.NextPollAt = default;
+        }
     }
 
     private void StartPoll(OpeningState state, PlayerIdentity identity, bool atVenue, DateTimeOffset now)
     {
         state.NextPollAt = now.Add(PollInterval);
-        var request = SendAsync<PartyFinderDevPollResponse>(state, identity, HttpMethod.Post, "poll",
+        var revision = state.Policy.Revision;
+        var request = SendAsync<PartyFinderDevPollResponse>(state.Venue, identity, HttpMethod.Post, $"{state.OpeningId}/poll",
             new PartyFinderDevPollRequest(atVenue), response => response.ServerNow != default && ValidSettings(response.Settings));
         SetPending(state, request, result =>
         {
+            if (state.Policy.Saving ||
+                (revision != state.Policy.Revision && result.Value?.Settings != state.Policy.Settings))
+            {
+                // A save or another opening's poll replaced the policy during this request.
+                state.NextPollAt = default;
+                return;
+            }
             if (result.Value is not { } plan)
             {
                 state.Plan = null;
@@ -229,7 +249,8 @@ public sealed class PartyFinderCoordinator(
                 return;
             }
 
-            state.Settings = plan.Settings;
+            ApplySettings(state.Policy, plan.Settings);
+            state.NextPollAt = now.Add(PollInterval);
             if (state.Events.Count == 0)
             {
                 state.Plan = plan;
@@ -241,7 +262,7 @@ public sealed class PartyFinderCoordinator(
 
     private void SendEvent(OpeningState state, PartyFinderDevEventRequest report, PlayerIdentity identity)
     {
-        var request = SendAsync<PartyFinderDevEventResponse>(state, identity, HttpMethod.Post, "events",
+        var request = SendAsync<PartyFinderDevEventResponse>(state.Venue, identity, HttpMethod.Post, $"{state.OpeningId}/events",
             report, response => response.Accepted);
         SetPending(state, request, result =>
         {
@@ -261,7 +282,7 @@ public sealed class PartyFinderCoordinator(
         });
     }
 
-    private async Task<ApiResult<T>> SendAsync<T>(OpeningState state, PlayerIdentity identity, HttpMethod method,
+    private async Task<ApiResult<T>> SendAsync<T>(VenueConnectionConfiguration venue, PlayerIdentity identity, HttpMethod method,
         string action, object? body, Func<T, bool> validate)
     {
         try
@@ -269,12 +290,12 @@ public sealed class PartyFinderCoordinator(
             if (!PartyPulseApiClient.TryCreateBaseUri(configuration.ApiBaseUrl, out var baseUri, out var error))
                 return ApiResult<T>.Failed(new(ApiFailureKind.Validation, "INVALID_API_URL", error));
 
-            var token = await authentication.EnsureAccessTokenAsync(state.Venue, identity, configuration.ApiBaseUrl, lifetimeToken);
+            var token = await authentication.EnsureAccessTokenAsync(venue, identity, configuration.ApiBaseUrl, lifetimeToken);
             if (!token.Success)
                 return ApiResult<T>.Failed(token.Failure!);
 
             return await apiClient.SendAuthorizedAsync(baseUri!, method,
-                $"api/v1/dev/party-finder/{state.OpeningId}/{action}", token.AccessToken!, body, validate, lifetimeToken);
+                $"api/v1/dev/party-finder/{action}", token.AccessToken!, body, validate, lifetimeToken);
         }
         catch (OperationCanceledException) when (lifetimeToken.IsCancellationRequested)
         {
@@ -304,31 +325,45 @@ public sealed class PartyFinderCoordinator(
     private OpeningState? Find(VenueConnectionConfiguration venue, long openingId) =>
         states.GetValueOrDefault((venue.ProfileId, openingId));
 
+    private VenuePolicy GetPolicy(VenueConnectionConfiguration venue)
+    {
+        if (!policies.TryGetValue(venue.ProfileId, out var policy))
+            policies.Add(venue.ProfileId, policy = new());
+        return policy;
+    }
+
     private OpeningState GetOrCreate(VenueConnectionConfiguration venue, long openingId)
     {
         var key = (venue.ProfileId, openingId);
         if (!states.TryGetValue(key, out var state))
-            states.Add(key, state = new(venue, openingId));
+            states.Add(key, state = new(venue, openingId, GetPolicy(venue)));
         return state;
     }
 
-    private sealed class OpeningState(VenueConnectionConfiguration venue, long openingId)
+    private sealed class VenuePolicy
+    {
+        public PartyFinderDevSettings? Settings;
+        public Task<ApiResult<PartyFinderDevSettings>>? Pending;
+        public DateTimeOffset NextLoadAt;
+        public string? Message;
+        public bool Saving;
+        public int Revision;
+        public int RequestRevision;
+    }
+
+    private sealed class OpeningState(VenueConnectionConfiguration venue, long openingId, VenuePolicy policy)
     {
         public VenueConnectionConfiguration Venue { get; } = venue;
+        public VenuePolicy Policy { get; } = policy;
         public long OpeningId { get; } = openingId;
         public OpeningPublicationOpeningSummary? Opening;
-        public PartyFinderDevSettings? Settings;
-        public PartyFinderDevSettings? SettingsToSave;
         public PartyFinderDevPollResponse? Plan;
         public DateTimeOffset PlanReceivedAt;
         public DateTimeOffset NextPollAt;
-        public DateTimeOffset NextSettingsAt;
         public DateTimeOffset NextEventAt;
         public Task? Pending;
         public Action? CompletePending;
         public bool Remind;
-        public bool SettingsBusy;
-        public string? SettingsMessage;
         public int EventAttempts;
         public Queue<(PlayerIdentity Identity, PartyFinderDevEventRequest Request)> Events { get; } = new();
     }

@@ -7,6 +7,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PartyPulse", "src\PartyPuls
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PartyPulse.NavigationTests", "tests\PartyPulse.NavigationTests\PartyPulse.NavigationTests.csproj", "{B25C5E47-1197-46FA-9673-97B45F176A3A}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PartyPulse.PartyFinderTests", "tests\PartyPulse.PartyFinderTests\PartyPulse.PartyFinderTests.csproj", "{B32C0C43-C6B4-48E2-B3B5-241D6D47F90E}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PartyPulse.CoordinationTests", "tests\PartyPulse.CoordinationTests\PartyPulse.CoordinationTests.csproj", "{348F606B-6BC4-433B-9393-7B922A845195}"
+EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "repo", "repo", "{E05A4696-B520-481B-B309-507D8899187D}"
 EndProject
 Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{254B057B-BC61-4805-B795-4FB5698CDCCE}"
@@ -25,6 +29,14 @@ Global
 		{B25C5E47-1197-46FA-9673-97B45F176A3A}.Debug|x64.Build.0 = Debug|Any CPU
 		{B25C5E47-1197-46FA-9673-97B45F176A3A}.Release|x64.ActiveCfg = Release|Any CPU
 		{B25C5E47-1197-46FA-9673-97B45F176A3A}.Release|x64.Build.0 = Release|Any CPU
+		{B32C0C43-C6B4-48E2-B3B5-241D6D47F90E}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{B32C0C43-C6B4-48E2-B3B5-241D6D47F90E}.Debug|x64.Build.0 = Debug|Any CPU
+		{B32C0C43-C6B4-48E2-B3B5-241D6D47F90E}.Release|x64.ActiveCfg = Release|Any CPU
+		{B32C0C43-C6B4-48E2-B3B5-241D6D47F90E}.Release|x64.Build.0 = Release|Any CPU
+		{348F606B-6BC4-433B-9393-7B922A845195}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{348F606B-6BC4-433B-9393-7B922A845195}.Debug|x64.Build.0 = Debug|Any CPU
+		{348F606B-6BC4-433B-9393-7B922A845195}.Release|x64.ActiveCfg = Release|Any CPU
+		{348F606B-6BC4-433B-9393-7B922A845195}.Release|x64.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

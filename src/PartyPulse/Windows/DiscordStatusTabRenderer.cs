@@ -260,7 +260,7 @@ public sealed class DiscordStatusTabRenderer(Plugin plugin)
         foreach (var role in availableRoles)
         {
             var selected = mentionRoleIds.Contains(role.RoleId);
-            var displayName = DiscordChannelDisplayName.ToAsciiLetters(role.Name);
+            var displayName = DiscordNameFormatter.ForChannelOrRole(role.Name);
             if (ImGui.Checkbox($"{displayName}##DiscordStatusMentionRole{role.RoleId}", ref selected))
             {
                 if (selected)
@@ -282,7 +282,7 @@ public sealed class DiscordStatusTabRenderer(Plugin plugin)
     {
         var selected = postableChannels.FirstOrDefault(channel => channel.ChannelId == channelId);
         var preview = selected is not null
-            ? DiscordChannelDisplayName.ToAsciiLetters(selected.Name)
+            ? DiscordNameFormatter.ForChannelOrRole(selected.Name)
             : channelId > 0
                 ? "Unavailable channel"
                 : "Select a channel";
@@ -296,7 +296,7 @@ public sealed class DiscordStatusTabRenderer(Plugin plugin)
         foreach (var channel in postableChannels)
         {
             var isSelected = channel.ChannelId == channelId;
-            var displayName = DiscordChannelDisplayName.ToAsciiLetters(channel.Name);
+            var displayName = DiscordNameFormatter.ForChannelOrRole(channel.Name);
             if (ImGui.Selectable($"{displayName}##DiscordStatusChannel{channel.ChannelId}", isSelected))
             {
                 channelId = channel.ChannelId;

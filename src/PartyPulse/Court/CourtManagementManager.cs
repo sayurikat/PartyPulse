@@ -202,6 +202,7 @@ public sealed class CourtManagementManager : IDisposable
 
     public Task<ApiResult<CourtFinancialTransactionResponse>> CreateAccountantPrepayAsync(
         VenueConnectionConfiguration venue,
+        CourtAccountantSummary account,
         CreateCourtAccountantPrepayRequest request,
         CancellationToken cancellationToken) =>
         MutateAsync(
@@ -211,10 +212,12 @@ public sealed class CourtManagementManager : IDisposable
                 accessToken,
                 request,
                 cancellationToken),
-            cancellationToken);
+            cancellationToken,
+            account);
 
     public Task<ApiResult<CourtFinancialTransactionResponse>> CreateAccountantFinalizationAsync(
         VenueConnectionConfiguration venue,
+        CourtAccountantSummary account,
         CreateCourtAccountantFinalizationRequest request,
         CancellationToken cancellationToken) =>
         MutateAsync(
@@ -224,7 +227,8 @@ public sealed class CourtManagementManager : IDisposable
                 accessToken,
                 request,
                 cancellationToken),
-            cancellationToken);
+            cancellationToken,
+            account);
 
     public Task<ApiResult<CourtTransactionConfirmationResponse>> ConfirmTransactionAsync(
         VenueConnectionConfiguration venue,
@@ -321,7 +325,8 @@ public sealed class CourtManagementManager : IDisposable
     private Task<ApiResult<T>> MutateAsync<T>(
         VenueConnectionConfiguration venue,
         Func<Uri, string, Task<ApiResult<T>>> operation,
-        CancellationToken cancellationToken) =>
+        CancellationToken cancellationToken,
+        CourtAccountantSummary? expectedAccount = null) =>
         WithGateAsync(
             venue,
             async () =>
@@ -332,18 +337,35 @@ public sealed class CourtManagementManager : IDisposable
                     return ApiResult<T>.Failed(context.Failure!);
                 }
 
+                // Another operator may have settled the balance since the tab was loaded.
+                // Never silently change the payment the operator just reviewed.
+                if (expectedAccount is not null)
+                {
+                    var latest = await RefreshViewAsync(venue, context, cancellationToken);
+                    if (!latest.Success || latest.Value is null)
+                        return ApiResult<T>.Failed(latest.Failure!);
+
+                    if (!CourtAccountantPayments.CanCreate(latest.Value, expectedAccount))
+                    {
+                        return ApiResult<T>.Failed(new ApiFailure(
+                            ApiFailureKind.Validation,
+                            "ACCOUNTANT_PAYMENT_CHANGED",
+                            "The accountant's balance, salary or pending payments changed. Review the updated account before paying."));
+                    }
+                }
+
                 var result = await operation(context.BaseUri!, context.AccessToken!);
                 if (result.Success)
                 {
                     settlementPreviews.TryRemove(venue.ProfileId, out _);
-                    await RefreshAfterMutationAsync(venue, context, cancellationToken);
+                    await RefreshViewAsync(venue, context, cancellationToken);
                 }
 
                 return result;
             },
             cancellationToken);
 
-    private async Task RefreshAfterMutationAsync(
+    private async Task<ApiResult<CourtManagementViewResponse>> RefreshViewAsync(
         VenueConnectionConfiguration venue,
         AuthorizedContext context,
         CancellationToken cancellationToken)
@@ -360,8 +382,9 @@ public sealed class CourtManagementManager : IDisposable
                 DateTimeOffset.UtcNow)
             : CourtManagementSnapshot.NotLoaded with
             {
-                Message = "Court Services changed. Refresh to load the latest state."
+                Message = "Refresh Court Services to load the latest state."
             };
+        return result;
     }
 
     private async Task<AuthorizedContext> GetAuthorizedContextAsync(

@@ -68,9 +68,10 @@ public sealed partial class Plugin : IDalamudPlugin
     private readonly StaffLifecycleWindow staffLifecycleWindow;
     private readonly NotificationToastWindow notificationToastWindow;
     private readonly SettlementTradeService settlementTradeService;
+    private Task courtTradeStart = Task.CompletedTask;
     private readonly GameMacroExecutionService gameMacroExecutionService;
 #if PARTYPULSE_RUNTIME_STATUS
-    private readonly RuntimeStatusBridge? runtimeStatusBridge;
+    private readonly RuntimeDiagnosticsWindow? runtimeDiagnosticsWindow;
 #endif
 
     private PlayerIdentity? observedIdentity;
@@ -203,6 +204,7 @@ public sealed partial class Plugin : IDalamudPlugin
             apiClient,
             IdentityProvider);
         var dropboxApi = new DropboxApi(PluginInterface, Log);
+        Gifts = new Gifts.GiftTracker(this, dropboxApi, apiClient);
         settlementTradeService = new SettlementTradeService(
             dropboxApi,
             Framework,
@@ -225,24 +227,25 @@ public sealed partial class Plugin : IDalamudPlugin
         WindowSystem.AddWindow(staffLifecycleWindow);
         WindowSystem.AddWindow(notificationToastWindow);
 
+#if PARTYPULSE_RUNTIME_STATUS
+        if (OperatingSystem.IsWindows() && PluginInterface.IsDev)
+        {
+            var gameChecks = new RuntimeGameChecks(dropboxApi, ShoutrunnerDuty, PartyFinderAutomation);
+            runtimeDiagnosticsWindow = new RuntimeDiagnosticsWindow(gameChecks, LocationProvider);
+            WindowSystem.AddWindow(runtimeDiagnosticsWindow);
+        }
+#endif
+
         CommandManager.AddHandler(CommandName, new CommandInfo(OnCommand)
         {
             HelpMessage = "Open Party Pulse. Use '/pulse config' for settings or '/pulse addvenue PULSE-XXXXXX' to add a venue.",
         });
 
+        PluginInterface.UiBuilder.DisableGposeUiHide = true;
         PluginInterface.UiBuilder.Draw += WindowSystem.Draw;
         PluginInterface.UiBuilder.OpenConfigUi += ToggleConfigUi;
         PluginInterface.UiBuilder.OpenMainUi += ToggleMainUi;
         Framework.Update += OnFrameworkUpdate;
-
-#if PARTYPULSE_RUNTIME_STATUS
-        if (OperatingSystem.IsWindows() && PluginInterface.IsDev)
-        {
-            var gameChecks = new RuntimeGameChecks(dropboxApi, ShoutrunnerDuty, PartyFinderAutomation);
-            runtimeStatusBridge = RuntimeStatusBridge.TryStart(Framework, ClientState,
-                IdentityProvider, TargetProvider, LocationProvider, Log, LifetimeToken, gameChecks.Read);
-        }
-#endif
 
         Log.Information("Party Pulse initialized.");
     }
@@ -307,6 +310,8 @@ public sealed partial class Plugin : IDalamudPlugin
 
     public GreeterNearbyTracker GreeterNearby { get; }
 
+    internal Gifts.GiftTracker Gifts { get; }
+
     public StaffFirstSeenTracker StaffFirstSeen { get; }
 
     public FinanceManagementManager Finance { get; }
@@ -319,6 +324,18 @@ public sealed partial class Plugin : IDalamudPlugin
 
     public bool IsGameMacroBusy => gameMacroExecutionService.IsBusy;
 
+    internal void SendGiftTell(Guid profileId, PlayerIdentity sender, string command) =>
+        Observe(SendGiftTellAsync(profileId, sender, command), "send gift confirmation tell");
+
+    private async Task SendGiftTellAsync(Guid profileId, PlayerIdentity sender, string command)
+    {
+        var result = await gameMacroExecutionService.ExecuteUntargetedAsync(command, LifetimeToken,
+            () => Configuration.GetSelectedVenue()?.ProfileId == profileId &&
+                  IdentityProvider.TryGetCurrent(out var current, out _) && current == sender);
+        if (!result.Success && !LifetimeToken.IsCancellationRequested)
+            ChatGui.PrintError($"Gift confirmed. Tell could not be sent. {result.ErrorMessage}", "PartyPulse");
+    }
+
     public void Dispose()
     {
         if (disposed)
@@ -328,9 +345,6 @@ public sealed partial class Plugin : IDalamudPlugin
 
         disposed = true;
         lifetimeCancellation.Cancel();
-#if PARTYPULSE_RUNTIME_STATUS
-        runtimeStatusBridge?.Dispose();
-#endif
 
         Framework.Update -= OnFrameworkUpdate;
         PluginInterface.UiBuilder.Draw -= WindowSystem.Draw;
@@ -1479,14 +1493,28 @@ public sealed partial class Plugin : IDalamudPlugin
     public void CreateCourtStaffSettlement(VenueConnectionConfiguration venue, CreateCourtStaffSettlementRequest request) =>
         Observe(ReportCourtTransactionAsync(venue, Court.CreateStaffSettlementAsync(venue, request, LifetimeToken)), "create Court staff settlement");
 
-    public void CreateCourtAccountantPrepay(VenueConnectionConfiguration venue, CreateCourtAccountantPrepayRequest request) =>
-        Observe(ReportCourtTransactionAsync(venue, Court.CreateAccountantPrepayAsync(venue, request, LifetimeToken)), "prepay Court Accountant");
+    public void CreateCourtAccountantPrepay(
+        VenueConnectionConfiguration venue,
+        CourtAccountantSummary account,
+        CreateCourtAccountantPrepayRequest request) =>
+        Observe(ReportCourtTransactionAsync(venue, Court.CreateAccountantPrepayAsync(venue, account, request, LifetimeToken)), "prepay Court Accountant");
 
-    public void CreateCourtAccountantFinalization(VenueConnectionConfiguration venue, CreateCourtAccountantFinalizationRequest request) =>
-        Observe(ReportCourtTransactionAsync(venue, Court.CreateAccountantFinalizationAsync(venue, request, LifetimeToken)), "finalize Court Accountant balance");
+    public void CreateCourtAccountantFinalization(
+        VenueConnectionConfiguration venue,
+        CourtAccountantSummary account,
+        CreateCourtAccountantFinalizationRequest request) =>
+        Observe(ReportCourtTransactionAsync(venue, Court.CreateAccountantFinalizationAsync(venue, account, request, LifetimeToken)), "finalize Court Accountant balance");
 
-    public void ExecuteCourtTransactionTrade(VenueConnectionConfiguration venue, CourtTransactionSummary transaction) =>
-        Observe(ExecuteCourtTransactionTradeAsync(venue, transaction), $"execute Court transaction {transaction.TransactionId}");
+    public bool IsStartingCourtTrade => !courtTradeStart.IsCompleted;
+
+    public void ExecuteCourtTransactionTrade(VenueConnectionConfiguration venue, CourtTransactionSummary transaction)
+    {
+        if (IsStartingCourtTrade)
+            return;
+
+        courtTradeStart = ExecuteCourtTransactionTradeAsync(venue, transaction);
+        Observe(courtTradeStart, $"execute Court transaction {transaction.TransactionId}");
+    }
 
     public void ConfirmCourtTransaction(VenueConnectionConfiguration venue, long transactionId) =>
         Observe(ConfirmCourtTransactionAndReportAsync(venue, transactionId), "confirm Court transaction");
@@ -1706,6 +1734,13 @@ public sealed partial class Plugin : IDalamudPlugin
     private void OnCommand(string command, string arguments)
     {
         var trimmed = arguments.Trim();
+#if PARTYPULSE_RUNTIME_STATUS
+        if (runtimeDiagnosticsWindow is not null && trimmed.Equals("diagnostics", StringComparison.OrdinalIgnoreCase))
+        {
+            runtimeDiagnosticsWindow.Open();
+            return;
+        }
+#endif
         if (trimmed.Equals("config", StringComparison.OrdinalIgnoreCase))
         {
             ToggleConfigUi();
@@ -1804,6 +1839,11 @@ public sealed partial class Plugin : IDalamudPlugin
         PartyFinderAutomation.Tick();
         if (partyFinderWasRunning && !PartyFinderAutomation.IsRunning)
             ChatGui.Print(PartyFinderAutomation.StatusMessage, "PartyPulse");
+
+#if PARTYPULSE_RUNTIME_STATUS
+        runtimeDiagnosticsWindow?.UpdateSnapshot();
+#endif
+        Gifts.Tick();
 
         if (!IdentityProvider.TryGetCurrent(out var identity, out _))
         {
@@ -4446,12 +4486,23 @@ public sealed partial class Plugin : IDalamudPlugin
         }
 
         var value = result.Value;
-        ChatGui.Print(
-            $"Court transaction #{value.TransactionId}: gross sales {value.GrossSalesGil:N0}, " +
-            $"Court retained {value.CourtRetainedGil:N0}, venue share {value.GrossCourtGil:N0}, " +
-            $"adjustments {value.AdjustmentGil:+#,0;-#,0;0}, salary {value.SalaryGil:N0}, " +
-            $"trade {value.TradeAmountGil:N0} gil. Use Execute with Dropbox when ready.",
-            "PartyPulse");
+        if (value.TradeDirection is "finance_to_accountant" or "accountant_to_finance")
+        {
+            var direction = CourtAccountantPayments.DescribeTrade(value.TradeDirection, value.TradeAmountGil);
+            var next = value.CanExecuteNow
+                ? "Review the payment under Accountants and confirm only after the trade completes."
+                : "The payer must complete and confirm the trade.";
+            ChatGui.Print($"Pending Court transaction #{value.TransactionId}. {direction}. {next}", "PartyPulse");
+        }
+        else
+        {
+            ChatGui.Print(
+                $"Court transaction #{value.TransactionId}: gross sales {value.GrossSalesGil:N0}, " +
+                $"Court retained {value.CourtRetainedGil:N0}, venue share {value.GrossCourtGil:N0}, " +
+                $"adjustments {value.AdjustmentGil:+#,0;-#,0;0}, salary {value.SalaryGil:N0}, " +
+                $"trade {value.TradeAmountGil:N0} gil. Use Execute with Dropbox when ready.",
+                "PartyPulse");
+        }
         await Staff.LoadAsync(venue, true, LifetimeToken);
     }
 
@@ -4503,6 +4554,18 @@ public sealed partial class Plugin : IDalamudPlugin
             ChatGui.PrintError("This Court transaction is not executable by the current user.", "PartyPulse");
             return;
         }
+        if (CourtAccountantPayments.IsAccountantPayment(transaction))
+        {
+            var previous = Court.GetSnapshot(venue).View;
+            var latest = await Court.LoadAsync(venue, true, LifetimeToken);
+            if (latest.Value is null || !CourtAccountantPayments.CanStartTrade(transaction, previous, latest.Value))
+            {
+                ChatGui.PrintError(latest.Failure?.Message ??
+                    "The accountant payment changed. Review the updated account before starting Dropbox.", "PartyPulse");
+                return;
+            }
+        }
+
         var ready = await settlementTradeService.CheckReadyAsync(transaction.TradeTargetCharacterName, transaction.TradeTargetWorldName, LifetimeToken);
         if (!ready.Success)
         {

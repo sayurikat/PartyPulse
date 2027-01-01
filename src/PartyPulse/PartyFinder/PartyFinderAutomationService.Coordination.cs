@@ -31,7 +31,7 @@ public sealed unsafe partial class PartyFinderAutomationService
     private bool devOpenedDetail;
     private bool devRequestedDetail;
     private bool devRetriedConfirmation;
-    private bool devOrdinaryRenewalAttempted;
+    private bool devExpiryRecoveryArmed;
 
     public PartyFinderCoordinator? Coordinator { get; set; }
     public bool IsUsingCoordination => devVenue is not null;
@@ -42,7 +42,7 @@ public sealed unsafe partial class PartyFinderAutomationService
         if (Coordinator is not { } coordinator || playerState.ContentId == 0)
             return false;
 
-        var settings = coordinator.GetPlan(venue, openingId)?.Settings ?? coordinator.GetSettings(venue, openingId);
+        var settings = coordinator.GetSettings(venue);
         if (settings?.Enabled != true)
             return false;
 
@@ -76,7 +76,7 @@ public sealed unsafe partial class PartyFinderAutomationService
         devOpenedDetail = false;
         devRequestedDetail = false;
         devRetriedConfirmation = false;
-        devOrdinaryRenewalAttempted = false;
+        devExpiryRecoveryArmed = false;
     }
 
     private void TickDevAdoption(
@@ -116,6 +116,8 @@ public sealed unsafe partial class PartyFinderAutomationService
         }
 
         ClearTransientInterruption(TransientIssue.RecruitmentUnavailable);
+        if (devRecruitmentLostAt.HasValue)
+            devExpiryRecoveryArmed = false;
         devRecruitmentLostAt = null;
         if (devRenewAt is not { } renewAt)
             return;
@@ -129,7 +131,12 @@ public sealed unsafe partial class PartyFinderAutomationService
             StatusMessage = $"{action} at {VenueTimeZone.Format(venue, next, "t")}.";
         }
 
-        if (now < next || now < devRetryAt || playerState.ContentId != devCharacterId)
+        if (now < next)
+        {
+            ClearTransientInterruption(TransientIssue.OpenListingFailed);
+            return;
+        }
+        if (now < devRetryAt || playerState.ContentId != devCharacterId)
             return;
 
         if (GetVisibleDevAddon("LookingForGroupCondition") != null ||
@@ -140,7 +147,7 @@ public sealed unsafe partial class PartyFinderAutomationService
         }
 
         devRepostAt = optional;
-        devOrdinaryRenewalAttempted |= optional is null;
+        devExpiryRecoveryArmed = optional is null;
         devTimeLeftBeforeSubmit = 0;
         devOpenedDetail = GetVisibleDevAddon("LookingForGroupDetail") == null;
         BeginRefresh(now);
@@ -216,12 +223,17 @@ public sealed unsafe partial class PartyFinderAutomationService
         if (devRepostAt.HasValue)
             devLastOptionalAttemptAt = now;
         devSubmittedAt = now;
-        devRequestedDetail = false;
         devRetriedConfirmation = false;
-        devRetryAt = null;
-        stageDeadline = now + DevConfirmationTimeout;
+        RestartDevDetailRead(now);
         State = PartyFinderAutomationState.VerifyingRefresh;
         StatusMessage = "Waiting for Party Finder to confirm the renewed listing.";
+    }
+
+    private void RestartDevDetailRead(DateTimeOffset now)
+    {
+        devRequestedDetail = false;
+        devRetryAt = null;
+        stageDeadline = now + DevConfirmationTimeout;
     }
 
     private void TickDevRefreshConfirmation(
@@ -270,9 +282,7 @@ public sealed unsafe partial class PartyFinderAutomationService
                 // A successful submit might leave the old listing ID and cached detail in place.
                 // Read it again without resubmitting the recruitment.
                 devRetriedConfirmation = true;
-                devRequestedDetail = false;
-                devRetryAt = null;
-                stageDeadline = now + DevConfirmationTimeout;
+                RestartDevDetailRead(now);
             }
             else
             {
@@ -284,10 +294,20 @@ public sealed unsafe partial class PartyFinderAutomationService
     private bool IsDevTimerReset(DateTimeOffset now, uint remaining)
     {
         // Same-ID refreshes need a timer change. The last viewed detail can survive the submit.
-        if (remaining < DevListingLifetime.TotalSeconds - 30)
+        // The renewed listing's clock keeps ticking while a loading screen hides it.
+        var observedLifetime = now - devSubmittedAt + TimeSpan.FromSeconds(remaining);
+        if (observedLifetime < DevListingLifetime - TimeSpan.FromSeconds(30) ||
+            observedLifetime > DevListingLifetime + DevConfirmationTimeout)
             return false;
+        // A long load can consume the entire gain from an early spacing repost. A
+        // lower timer only counts on a fresh read with a later absolute expiry.
         if (devTimeLeftBeforeSubmit != 0)
-            return remaining > devTimeLeftBeforeSubmit + 2;
+        {
+            if (remaining >= devTimeLeftBeforeSubmit)
+                return remaining > devTimeLeftBeforeSubmit + 2;
+            if (observedLifetime < DevListingLifetime - DevGameTimerTolerance)
+                return false;
+        }
         return devRequestedDetail && devExpiresAt is { } expiry &&
             now + TimeSpan.FromSeconds(remaining) > expiry + DevGameTimerTolerance;
     }
@@ -308,6 +328,8 @@ public sealed unsafe partial class PartyFinderAutomationService
             devRepostAt = null;
             devRetryAt = null;
             devRecruitmentLostAt = null;
+            devExpiryRecoveryArmed = false;
+            NextRefreshAt = null;
             ClearTransientInterruption(TransientIssue.RecruitmentUnavailable);
             agent->StoredRecruitmentInfo.CommentString = expectedText;
             agent->Show();
@@ -332,7 +354,7 @@ public sealed unsafe partial class PartyFinderAutomationService
     }
 
     private bool CanRecoverDevExpiredListing(DateTimeOffset now) =>
-        devOrdinaryRenewalAttempted && IsDevListingAbsent() &&
+        devExpiryRecoveryArmed && IsDevListingAbsent() &&
         devExpiresAt is { } expiry && devRecruitmentLostAt is { } missingSince &&
         missingSince >= expiry - DevGameTimerTolerance && now >= expiry + DevGameTimerTolerance &&
         now - missingSince >= DevGameTimerTolerance && now - missingSince < TransientInterruptionGrace &&
@@ -341,7 +363,7 @@ public sealed unsafe partial class PartyFinderAutomationService
     private bool IsDevListingAbsent() =>
         playerState.ContentId == devCharacterId &&
         !condition[ConditionFlag.UsingPartyFinder] &&
-        !condition[ConditionFlag.BetweenAreas] && !condition[ConditionFlag.BetweenAreas51];
+        !IsChangingAreas;
 
     private void ConfirmDevListing(
         VenueConnectionConfiguration venue,
@@ -360,7 +382,7 @@ public sealed unsafe partial class PartyFinderAutomationService
         devRecruitmentLostAt = null;
         devRequestedDetail = false;
         devOpenedDetail = false;
-        devOrdinaryRenewalAttempted = false;
+        devExpiryRecoveryArmed = false;
         stageDeadline = null;
         State = PartyFinderAutomationState.WaitingForRefresh;
         NextRefreshAt = devRenewAt;
@@ -370,10 +392,11 @@ public sealed unsafe partial class PartyFinderAutomationService
 
     private void FailDevRefresh(DateTimeOffset now, string message)
     {
+        // A superseded spacing attempt must display the next valid schedule on the next tick.
+        NextRefreshAt = devRepostAt.HasValue ? null : devRenewAt;
         devRepostAt = null;
         devRetryAt = now + TransientRetryDelay;
         stageDeadline = null;
-        NextRefreshAt = devRenewAt;
         State = PartyFinderAutomationState.WaitingForRefresh;
         StatusMessage = message;
     }

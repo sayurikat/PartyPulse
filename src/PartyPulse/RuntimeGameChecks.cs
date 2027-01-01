@@ -4,6 +4,7 @@ using System.Linq;
 using System.Numerics;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.SubKinds;
+using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using FFXIVClientStructs.FFXIV.Client.UI.Shell;
@@ -91,6 +92,8 @@ internal sealed class RuntimeGameChecks(
         var refreshButton = ReadPartyFinderButton("LookingForGroupDetail", 109);
         var ownDetail = agent != null && refreshButton.HasValue && characterId != 0 &&
             agent->ListingContentId == characterId && agent->LastViewedListing.LeaderContentId == characterId;
+        var detail = (AddonLookingForGroupDetail*)Plugin.GameGui.GetAddonByName("LookingForGroupDetail", 1).Address;
+        var detailVisible = detail != null && detail->AtkUnitBase.IsVisible && agent != null;
 
         return new
         {
@@ -100,6 +103,14 @@ internal sealed class RuntimeGameChecks(
             OwnDetailVisible = ownDetail,
             OwnDetailHasListingId = ownDetail && agent->LastViewedListing.ListingId != 0,
             OwnDetailTimeLeft = ownDetail ? (uint?)agent->LastViewedListing.TimeLeft : null,
+            ViewedListing = detailVisible ? new
+            {
+                Leader = agent->LastViewedListing.LeaderString,
+                ListingId = agent->LastViewedListing.ListingId.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                TimeLeft = agent->LastViewedListing.TimeLeft,
+                DisplayedTimeLeft = detail->TimeRemainingTextNode != null
+                    ? detail->TimeRemainingTextNode->NodeText.ToString() : null,
+            } : null,
             RecruitButton = ReadPartyFinderButton("LookingForGroup", 46),
             SubmitButton = ReadPartyFinderButton("LookingForGroupCondition", 113),
             RefreshButton = refreshButton,

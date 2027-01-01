@@ -125,7 +125,7 @@ public sealed class GiveawaysTabRenderer(Plugin plugin)
         DrawActiveGiveawayMacro(venue);
         if (ImGui.CollapsingHeader("Winner announcement macro"))
         {
-            ImGui.TextWrapped("Saved for this venue on this device. Use <discordname> in the message text to insert the winner's guild nickname, saved display name, or username in that order.");
+            ImGui.TextWrapped("Saved for this venue on this device. Use <discordname> for the winner's name. If their Discord username matches one VIP, PartyPulse uses the nearest linked character or their preferred character. Otherwise it uses the plain-text nickname, display name, or username.");
             ImGui.InputTextMultiline("##GiveawayAnnouncementMacro", ref announcementMacro, 4000,
                 new Vector2(0, 90 * ImGuiHelpers.GlobalScale));
             var normalized = announcementMacro.Replace("\r\n", "\n", StringComparison.Ordinal)
@@ -614,13 +614,13 @@ public sealed class GiveawaysTabRenderer(Plugin plugin)
                 label,
                 selected is null
                     ? "Select a channel"
-                    : DiscordChannelDisplayName.ToAsciiLetters(selected.Name)))
+                    : DiscordNameFormatter.ForChannelOrRole(selected.Name)))
         {
             foreach (var channel in view.Channels.Where(channel => channel.CanPost)
                          .OrderByDescending(channel => channel.Position)
                          .ThenBy(channel => channel.Name, StringComparer.OrdinalIgnoreCase))
             {
-                var displayName = DiscordChannelDisplayName.ToAsciiLetters(channel.Name);
+                var displayName = DiscordNameFormatter.ForChannelOrRole(channel.Name);
                 if (ImGui.Selectable(
                         $"{displayName}##GiveawayChannel{channel.ChannelId}",
                         channel.ChannelId == currentChannelId))

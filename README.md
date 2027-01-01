@@ -54,4 +54,10 @@ Open `PartyPulse.sln` and build the `PartyPulse` project. The Dalamud SDK packag
 - `/pulse config` opens settings.
 - `/pulse addvenue PULSE-XXXXXX` adds a public venue.
 
+### Runtime diagnostics
+
+Load a Debug build of PartyPulse as a Dalamud Dev Plugin and run `/pulse diagnostics` in game to inspect Shoutrunner, Party Finder automation, Dropbox, and Lifestream. **Refresh** reads the current state and **Copy JSON** copies the snapshot for local debugging.
+
+For shared game state, load the standalone FFXIV Runtime Bridge in the same Dalamud profile. Run `scripts/Get-FfxivRuntimeStatus.ps1` from the bridge checkout, adding `-IncludeGameState` for the game snapshot.
+
 Do not commit live refresh tokens or plugin configuration files.

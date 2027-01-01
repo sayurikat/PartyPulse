@@ -24,6 +24,7 @@ internal enum MiniTabId
     Configuration,
     VipArrivals,
     GiveawayWinners,
+    Gifts,
 }
 
 internal enum MiniTabCondition
@@ -51,6 +52,7 @@ internal static class MiniTabCatalog
     [
         new(MiniTabId.Dj, "DJ", MainPage.Djs, MainSubtab.DjsPayments, MiniTabCondition.LinkedDjTarget),
         new(MiniTabId.Greet, "Greet", MainPage.Greeter, MainSubtab.GreeterArrivals, MiniTabCondition.None),
+        new(MiniTabId.Gifts, "Gifts", MainPage.Gifts, MainSubtab.GiftsGive, MiniTabCondition.None),
         new(MiniTabId.Vip, "VIP", MainPage.Vip, MainSubtab.VipSales, MiniTabCondition.AnyTarget),
         new(MiniTabId.VipArrivals, "VIP Arrivals", MainPage.Vip, MainSubtab.VipArrivalTracker, MiniTabCondition.None),
         new(MiniTabId.Photo, "Photo", MainPage.Photoshoots, MainSubtab.PhotoshootsSales, MiniTabCondition.AnyTarget),

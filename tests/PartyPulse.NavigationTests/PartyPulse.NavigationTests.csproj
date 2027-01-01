@@ -7,9 +7,26 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\..\PartyPulse.Contracts\src\PartyPulse.Contracts\CourtContracts.cs" Link="CourtContracts.cs" />
+    <Compile Include="..\..\..\PartyPulse.Contracts\src\PartyPulse.Contracts\GiveawayContracts.cs" Link="GiveawayContracts.cs" />
+    <Compile Include="..\..\..\PartyPulse.Contracts\src\PartyPulse.Contracts\VipContracts.cs" Link="VipContracts.cs" />
+    <Compile Include="..\..\src\PartyPulse\Court\CourtAccountantHistory.cs" Link="CourtAccountantHistory.cs" />
+    <Compile Include="..\..\src\PartyPulse\Court\CourtAccountantPayments.cs" Link="CourtAccountantPayments.cs" />
+    <Compile Include="..\..\src\PartyPulse\Giveaways\GiveawayAnnouncementName.cs" Link="GiveawayAnnouncementName.cs" />
+    <Compile Include="..\..\src\PartyPulse\Services\DiscordNameFormatter.cs"
+             Link="DiscordNameFormatter.cs" />
     <Compile Include="..\..\src\PartyPulse\Windows\MainWindowNavigation.cs"
              Link="MainWindowNavigation.cs" />
     <Compile Include="..\..\src\PartyPulse\Windows\MiniWindowNavigation.cs"
              Link="MiniWindowNavigation.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\..\PartyPulse.Contracts\src\PartyPulse.Contracts\OpeningGiftContracts.cs" Link="OpeningGiftContracts.cs" />
+    <Compile Include="..\..\..\PartyPulse.Contracts\src\PartyPulse.Contracts\GreeterContracts.cs" Link="GreeterContracts.cs" />
+    <Compile Include="..\..\src\PartyPulse\Gifts\GiftOpeningChoice.cs" Link="GiftOpeningChoice.cs" />
+    <Compile Include="..\..\src\PartyPulse\Gifts\GiftSession.cs" Link="GiftSession.cs" />
+    <Compile Include="..\..\src\PartyPulse\Gifts\GiftTell.cs" Link="GiftTell.cs" />
+    <Compile Include="..\..\src\PartyPulse\Models\PlayerIdentity.cs" Link="PlayerIdentity.cs" />
   </ItemGroup>
 </Project>

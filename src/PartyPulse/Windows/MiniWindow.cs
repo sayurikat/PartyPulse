@@ -5,6 +5,7 @@ using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Windowing;
+using PartyPulse.Court;
 using PartyPulse.Models;
 
 namespace PartyPulse.Windows;
@@ -293,12 +294,14 @@ public sealed class MiniWindow : Window, IDisposable
                 CharacterMatches(character.CharacterName, character.WorldName))
             : null;
         var linkedStaff = staffCharacter?.StaffMemberId is not null;
-        var linkedAccountant = linkedStaff &&
-                               plugin.Court.GetSnapshot(venue).View?.AccountantAccounts.Any(account =>
-                                   account.CanReceiveSettlements &&
-                                   (account.StaffMemberId == staffCharacter!.StaffMemberId ||
-                                    staffCharacter.VenueUserId is not null &&
-                                    account.AccountantUserId == staffCharacter.VenueUserId)) == true;
+        var court = plugin.Court.GetSnapshot(venue).View;
+        var linkedAccountant = linkedStaff && court?.AccountantAccounts.Any(account =>
+            account.CanReceiveSettlements &&
+            (account.StaffMemberId == staffCharacter!.StaffMemberId ||
+             staffCharacter.VenueUserId is not null &&
+             account.AccountantUserId == staffCharacter.VenueUserId)) == true;
+        var showAccountant = linkedAccountant ||
+                             (court is not null && CourtAccountantPayments.FirstPendingAccount(court) is not null);
         var pendingSettlementCount =
             plugin.Finance.GetSnapshot(venue).View?.VenuePendingCount ??
             plugin.Notifications.GetSummary(venue.ProfileId)?.PendingSettlementCount ??
@@ -308,7 +311,7 @@ public sealed class MiniWindow : Window, IDisposable
             hasTarget,
             linkedDj,
             linkedStaff,
-            linkedAccountant,
+            showAccountant,
             pendingSettlementCount > 0);
 
         bool CharacterMatches(string characterName, string worldName) =>
@@ -326,7 +329,7 @@ public sealed class MiniWindow : Window, IDisposable
             MiniTabCondition.AnyTarget => state.HasTarget,
             MiniTabCondition.LinkedDjTarget => state.LinkedDj,
             MiniTabCondition.LinkedStaffTarget => state.LinkedStaff,
-            MiniTabCondition.CourtAccountantTarget => state.LinkedAccountant,
+            MiniTabCondition.CourtAccountantTarget => state.ShowAccountant,
             MiniTabCondition.PendingSettlement => state.PendingSettlements,
             _ => false,
         };
@@ -341,6 +344,6 @@ public sealed class MiniWindow : Window, IDisposable
         bool HasTarget,
         bool LinkedDj,
         bool LinkedStaff,
-        bool LinkedAccountant,
+        bool ShowAccountant,
         bool PendingSettlements);
 }

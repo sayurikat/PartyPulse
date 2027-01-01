@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading.Tasks;
+using PartyPulse.Giveaways;
 using PartyPulse.Models;
 
 namespace PartyPulse;
@@ -82,10 +83,26 @@ public sealed partial class Plugin
             Configuration.GetSelectedVenue()?.ProfileId == profileId &&
             IdentityProvider.TryGetCurrent(out var current, out _) && current == actor;
 
+        string? FindNearbyName(VipManagementViewResponse view, int vipPlayerId)
+        {
+            NearbyVipPlayers.Prepare(profileId, view);
+            NearbyVipPlayers.ScanIfDue();
+            return NearbyVipPlayers.TryGetNearbyCharacter(vipPlayerId, out var nearby) ? nearby?.CharacterName : null;
+        }
+
         try
         {
             if (action is GiveawayWinnerActions.Announce or GiveawayWinnerActions.BeginTrade)
             {
+                // Check VIP links before the final winner refresh. Never use a stale view on failure.
+                VipManagementViewResponse? vipView = null;
+                if (action == GiveawayWinnerActions.Announce)
+                {
+                    var vip = await Vip.RefreshQuietlyAsync(venue, LifetimeToken);
+                    if (vip.Success)
+                        vipView = vip.Value;
+                }
+
                 var refresh = await Giveaways.LoadWinnersAsync(venue, LifetimeToken);
                 if (!refresh.Success || refresh.Value is null)
                 {
@@ -109,13 +126,15 @@ public sealed partial class Plugin
                         return;
                     }
 
-                    var (discordName, _) = GetWinnerDiscordName(currentWinner);
-                    // Keep Discord-supplied text on one line and prevent it from injecting game tags.
-                    var safeName = new string(discordName
-                        .Where(character => !char.IsControl(character) && character is not '\u2028' and not '\u2029')
-                        .ToArray()).Replace('<', '＜').Replace('>', '＞').Trim();
-                    if (safeName.StartsWith('/'))
-                        safeName = "／" + safeName[1..];
+                    var safeName = await Framework.RunOnTick(
+                        () => GiveawayAnnouncementName.Resolve(currentWinner, vipView, FindNearbyName),
+                        cancellationToken: LifetimeToken);
+                    if (safeName is null)
+                    {
+                        ChatGui.PrintError("No usable character or Discord name was found for this winner.", "PartyPulse");
+                        return;
+                    }
+
                     var execution = await gameMacroExecutionService.ExecuteUntargetedAsync(
                         macro.Replace(DiscordNamePlaceholder, safeName, StringComparison.Ordinal),
                         LifetimeToken, IsSameActor);

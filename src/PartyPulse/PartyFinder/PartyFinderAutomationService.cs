@@ -50,8 +50,11 @@ public sealed unsafe partial class PartyFinderAutomationService
     private DateTimeOffset openingClosesAt;
     private TimeSpan interval = TimeSpan.FromMinutes(60);
     private DateTimeOffset? stageDeadline;
+    private DateTimeOffset? areaTransitionStartedAt;
     private DateTimeOffset? transientInterruptionStartedAt;
     private TransientIssue transientIssue;
+    private string? interruptionMessage;
+    private string statusMessage = "Party Finder refresher is stopped.";
 
     public PartyFinderAutomationService(
         Configuration configuration,
@@ -70,12 +73,22 @@ public sealed unsafe partial class PartyFinderAutomationService
     }
 
     public PartyFinderAutomationState State { get; private set; }
-    public string StatusMessage { get; private set; } = "Party Finder refresher is stopped.";
+
+    // A temporary interruption must not replace the schedule or the action to resume.
+    public string StatusMessage
+    {
+        get => areaTransitionStartedAt.HasValue
+            ? "Party Finder is waiting for the area change to finish."
+            : interruptionMessage ?? statusMessage;
+        private set => statusMessage = value;
+    }
+
     public DateTimeOffset? NextRefreshAt { get; private set; }
     public bool IsRunning => State != PartyFinderAutomationState.Idle;
     public Guid ProfileId => profileId;
     public long OpeningId => openingId;
     public string ExpectedText => expectedText;
+    private bool IsChangingAreas => condition[ConditionFlag.BetweenAreas] || condition[ConditionFlag.BetweenAreas51];
 
     public bool Start(
         VenueConnectionConfiguration venue,
@@ -97,6 +110,12 @@ public sealed unsafe partial class PartyFinderAutomationService
         if (publication.Text.Contains('\n') || publication.Text.Contains('\r') || publication.Text.Length > 192)
         {
             error = "Party Finder text must be a single line of at most 192 characters. Shorten it in the opening publicity editor first.";
+            return false;
+        }
+
+        if (IsChangingAreas)
+        {
+            error = "Wait for the area change to finish before starting Party Finder.";
             return false;
         }
 
@@ -156,6 +175,8 @@ public sealed unsafe partial class PartyFinderAutomationService
         EndDevSession("stopped");
         State = PartyFinderAutomationState.Idle;
         StatusMessage = message;
+        areaTransitionStartedAt = null;
+        interruptionMessage = null;
         NextRefreshAt = null;
         stageDeadline = null;
         transientInterruptionStartedAt = null;
@@ -167,7 +188,9 @@ public sealed unsafe partial class PartyFinderAutomationService
         openingClosesAt = default;
     }
 
-    public void Tick()
+    public void Tick() => Tick(DateTimeOffset.UtcNow);
+
+    internal void Tick(DateTimeOffset now)
     {
         if (!IsRunning) return;
 
@@ -189,7 +212,6 @@ public sealed unsafe partial class PartyFinderAutomationService
             return;
         }
 
-        var now = DateTimeOffset.UtcNow;
         if (snapshot.EstimatedServerNow >= openingClosesAt)
         {
             Stop("Party Finder refresher stopped because the opening finished.");
@@ -199,6 +221,14 @@ public sealed unsafe partial class PartyFinderAutomationService
         if (IsUsingCoordination && playerState.ContentId != 0 && playerState.ContentId != devCharacterId)
         {
             Stop("Party Finder refresher stopped because the character changed.");
+            return;
+        }
+
+        // A loading screen may leave UsingPartyFinder true and the old addons visible.
+        // Keep checking the opening and character above, but don't touch those addons.
+        if (IsChangingAreas)
+        {
+            areaTransitionStartedAt ??= now;
             return;
         }
 
@@ -214,6 +244,16 @@ public sealed unsafe partial class PartyFinderAutomationService
         }
 
         ClearTransientInterruption(TransientIssue.AgentUnavailable);
+        if (areaTransitionStartedAt is { } startedAt)
+        {
+            areaTransitionStartedAt = null;
+            ResumeAfterAreaChange(startedAt, now);
+        }
+
+        // Remember loss even if we are still opening a detail or conditions window.
+        // A later zone change must not turn an earlier removal into an expiry.
+        if (devExpiresAt.HasValue && !condition[ConditionFlag.UsingPartyFinder])
+            devRecruitmentLostAt ??= now;
 
         var currentText = agent->StoredRecruitmentInfo.CommentString.ToString();
         if (!string.Equals(currentText, expectedText, StringComparison.Ordinal))
@@ -392,6 +432,43 @@ public sealed unsafe partial class PartyFinderAutomationService
         }
     }
 
+    private void ResumeAfterAreaChange(DateTimeOffset startedAt, DateTimeOffset now)
+    {
+        // Only the time allowed for UI operations restarts. Expiry and the coordinator's
+        // target still use real time, including time spent travelling.
+        if (State is PartyFinderAutomationState.ReadingExistingListing or PartyFinderAutomationState.VerifyingRefresh)
+        {
+            RestartDevDetailRead(now);
+            return;
+        }
+
+        if (stageDeadline.HasValue)
+            stageDeadline = now + AddonTimeout;
+
+        if (State is PartyFinderAutomationState.WaitingForDetail or PartyFinderAutomationState.WaitingForConditions)
+        {
+            var window = State == PartyFinderAutomationState.WaitingForDetail
+                ? "LookingForGroupDetail" : "LookingForGroupCondition";
+            if (!condition[ConditionFlag.UsingPartyFinder] || GetVisibleDevAddon(window) == null)
+            {
+                // No submit yet. Reopen from the current schedule, never from a stale spacing plan.
+                State = PartyFinderAutomationState.WaitingForRefresh;
+                stageDeadline = null;
+                NextRefreshAt = IsUsingCoordination ? null : now;
+                devRepostAt = null;
+                devRetryAt = null;
+            }
+        }
+
+        // Travel can cover the entire renewal window before the first attempt.
+        if (State == PartyFinderAutomationState.WaitingForRefresh &&
+            devExpiresAt is { } expiry && startedAt <= expiry && now >= expiry &&
+            devRecruitmentLostAt is null && !condition[ConditionFlag.UsingPartyFinder])
+        {
+            devExpiryRecoveryArmed = true;
+        }
+    }
+
     private void BeginRefreshCountdown(VenueConnectionConfiguration venue, DateTimeOffset now, string prefix)
     {
         if (IsUsingCoordination)
@@ -474,7 +551,10 @@ public sealed unsafe partial class PartyFinderAutomationService
             stageDeadline = now + AddonTimeout;
         }
 
-        StatusMessage = waitingMessage;
+        if (State is PartyFinderAutomationState.ReadingExistingListing or PartyFinderAutomationState.VerifyingRefresh)
+            RestartDevDetailRead(now);
+
+        interruptionMessage = waitingMessage;
     }
 
     private void ClearTransientInterruption(TransientIssue issue)
@@ -486,6 +566,7 @@ public sealed unsafe partial class PartyFinderAutomationService
 
         transientIssue = TransientIssue.None;
         transientInterruptionStartedAt = null;
+        interruptionMessage = null;
     }
 
     private bool TryClickButton(string addonName, uint buttonId) =>

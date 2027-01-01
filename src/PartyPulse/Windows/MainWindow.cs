@@ -53,6 +53,9 @@ public sealed class MainWindow : Window, IDisposable
                 new(MainSubtab.GreeterArrivals, "Arrivals"),
                 new(MainSubtab.GreeterMacros, "Macros"),
             ]),
+        new(MainPage.Gifts, "GUESTS & SALES", "Gifts", "GFT",
+            "Prepare gifts for an opening, trade with guests, and review deliveries.",
+            GiftNavigation.Subtabs),
         new(MainPage.Vip, "GUESTS & SALES", "VIP", "VIP",
             "Manage VIP arrivals, sales, players, packages, and perks.",
             [
@@ -198,6 +201,8 @@ public sealed class MainWindow : Window, IDisposable
     private readonly DiscordStatusTabRenderer discordStatusTab;
     private readonly FinanceTabRenderer financeTab;
     private readonly GreeterTabRenderer greeterTab;
+    private readonly GiftTrackerRenderer giftTracker;
+    private PlayerIdentity? giftIdentity;
     private readonly ShoutrunnerTabRenderer shoutrunnerTab;
     private readonly PartyFinderTabRenderer partyFinderTab;
     private readonly Dictionary<(Guid ProfileId, MainPage Page), DateTimeOffset> activePageRefreshes = new();
@@ -240,6 +245,7 @@ public sealed class MainWindow : Window, IDisposable
         discordStatusTab = new DiscordStatusTabRenderer(plugin);
         financeTab = new FinanceTabRenderer(plugin);
         greeterTab = new GreeterTabRenderer(plugin);
+        giftTracker = new GiftTrackerRenderer(plugin);
         shoutrunnerTab = new ShoutrunnerTabRenderer(plugin);
         partyFinderTab = new PartyFinderTabRenderer(plugin);
 
@@ -694,6 +700,9 @@ public sealed class MainWindow : Window, IDisposable
             case MainPage.Djs:
                 djsTab.Draw(venue, subtab);
                 break;
+            case MainPage.Gifts:
+                giftTracker.Draw(venue, subtab);
+                break;
             case MainPage.Greeter:
                 greeterTab.Draw(venue, subtab);
                 break;
@@ -764,8 +773,10 @@ public sealed class MainWindow : Window, IDisposable
         MainPage page,
         MainSubtab subtab)
     {
-        // The tracker polls its arrival context while open. The periodic VIP
-        // page refresh would clear its nearby observations and submit them again.
+        // Trackers poll their own arrival context. A page refresh would also
+        // clear nearby observations and cause them to be submitted again.
+        if (page == MainPage.Gifts)
+            return;
         if (subtab == MainSubtab.VipArrivalTracker)
         {
             return;
@@ -875,6 +886,7 @@ public sealed class MainWindow : Window, IDisposable
         AuthenticationSnapshot? authentication,
         bool authenticated)
     {
+        giftIdentity = null;
         if (venue is null)
         {
             return;
@@ -887,6 +899,8 @@ public sealed class MainWindow : Window, IDisposable
             return;
         }
 
+        if (venue.IsRegistered && plugin.IdentityProvider.TryGetCurrent(out var sender, out _))
+            giftIdentity = sender;
         if (authentication?.Status != AuthenticationStatus.Connected)
         {
             return;
@@ -914,6 +928,8 @@ public sealed class MainWindow : Window, IDisposable
             }
         }
 
+        if (giftIdentity is not null)
+            plugin.Gifts.Open(venue, giftIdentity);
         if (navigationAccess.HasStartedRemainder(venue.ProfileId) &&
             !navigationAccess.IsResolved(venue.ProfileId) &&
             !IsNavigationAccessRefreshBusy(venue.ProfileId))
@@ -1014,6 +1030,14 @@ public sealed class MainWindow : Window, IDisposable
 
     private bool IsSubtabVisible(MainSubtab subtab, VenueConnectionConfiguration venue)
     {
+        // A venue profile can be shared by multiple characters. Never reuse
+        // the previous character's cached grant while the new list is loading.
+        if (subtab is MainSubtab.GiftsCreate or MainSubtab.GiftsGive)
+        {
+            var gifts = plugin.Gifts.Database;
+            return giftIdentity is not null && gifts.Matches(venue.ProfileId, giftIdentity) &&
+                   GiftNavigation.CanOpen(subtab, gifts.CanCreate, gifts.CanGive);
+        }
         var visibilityKey = (venue.ProfileId, subtab);
         if (IsSubtabDenied(subtab, venue))
         {

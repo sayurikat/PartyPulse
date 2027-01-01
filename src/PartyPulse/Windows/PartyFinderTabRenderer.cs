@@ -24,7 +24,6 @@ public sealed class PartyFinderTabRenderer(Plugin plugin)
         (PartyFinderDevStrategies.ExpiryOnly, "Expiry only"),
         (PartyFinderDevStrategies.PredecessorChain, "Predecessor chain"),
     ];
-    private long? devSettingsOpeningId;
     private PartyFinderDevSettings? savedDevSettings;
     private PartyFinderDevSettings? devSettingsDraft;
 
@@ -61,7 +60,7 @@ public sealed class PartyFinderTabRenderer(Plugin plugin)
             ImGui.TextDisabled("Templates support <theme>, <djs>, <date>, and <time>. Generated opening text can be shortened separately in Openings.");
             foreach (var template in view.Templates.Where(value => value.ChannelCode == "partyfinder"))
                 DrawTemplate(venue, template, busy);
-            DrawDevSettings(venue, view, snapshot.EstimatedServerNow);
+            DrawSettings(venue);
         }
 
     }
@@ -94,14 +93,14 @@ public sealed class PartyFinderTabRenderer(Plugin plugin)
             ImGui.TextColored(new Vector4(1f, 0.45f, 0.4f, 1f), "Shorten this to one line and at most 192 characters before starting Party Finder.");
 
         var startBusy = busy;
-        plugin.PartyFinderCoordination.EnsureSettingsLoaded(venue, active.OpeningId);
-        var devSettings = plugin.PartyFinderCoordination.GetSettings(venue, active.OpeningId);
-        var loadingDevSettings = devSettings is null && plugin.PartyFinderCoordination.IsSettingsBusy(venue, active.OpeningId);
+        plugin.PartyFinderCoordination.EnsureSettingsLoaded(venue);
+        var devSettings = plugin.PartyFinderCoordination.GetSettings(venue);
+        var loadingDevSettings = devSettings is null && plugin.PartyFinderCoordination.IsSettingsBusy(venue);
         startBusy |= loadingDevSettings;
         if (loadingDevSettings)
             ImGui.TextDisabled("Loading the renewal policy...");
         else if (devSettings is null && !string.IsNullOrWhiteSpace(
-                     plugin.PartyFinderCoordination.GetSettingsMessage(venue, active.OpeningId)))
+                     plugin.PartyFinderCoordination.GetSettingsMessage(venue)))
             ImGui.TextDisabled("Renewal settings unavailable. Start uses the regular refresh interval.");
 
         if (devSettings?.Enabled == true)
@@ -161,50 +160,18 @@ public sealed class PartyFinderTabRenderer(Plugin plugin)
         }
     }
 
-    private void DrawDevSettings(
-        VenueConnectionConfiguration venue,
-        OpeningPublicationContextResponse view,
-        DateTimeOffset serverNow)
+    private void DrawSettings(VenueConnectionConfiguration venue)
     {
         ImGui.Spacing();
         ImGui.Separator();
-        ImGui.TextUnformatted("Party Finder scheduling");
-
-        var openings = view.Openings
-            .Where(opening => opening.ClosesAt > serverNow)
-            .OrderBy(opening => opening.OpensAt)
-            .ThenBy(opening => opening.OpeningId)
-            .ToArray();
-        if (openings.Length == 0)
-        {
-            ImGui.TextDisabled("No current or upcoming openings.");
-            return;
-        }
-
-        var selected = openings.FirstOrDefault(opening => opening.OpeningId == devSettingsOpeningId) ?? openings[0];
-        if (ImGui.BeginCombo("Opening##PartyFinderCoordination", OpeningLabel(venue, selected)))
-        {
-            foreach (var opening in openings)
-            {
-                if (ImGui.Selectable(OpeningLabel(venue, opening), selected.OpeningId == opening.OpeningId))
-                    selected = opening;
-            }
-            ImGui.EndCombo();
-        }
-
-        if (devSettingsOpeningId != selected.OpeningId)
-        {
-            devSettingsOpeningId = selected.OpeningId;
-            savedDevSettings = null;
-            devSettingsDraft = null;
-        }
+        ImGui.TextUnformatted("Coordination and reminders");
+        ImGui.TextWrapped("These settings apply to all current and future openings at this venue.");
 
         var coordinator = plugin.PartyFinderCoordination;
-        var openingId = selected.OpeningId;
-        coordinator.EnsureSettingsLoaded(venue, openingId);
-        var settings = coordinator.GetSettings(venue, openingId);
-        var message = coordinator.GetSettingsMessage(venue, openingId);
-        var isBusy = coordinator.IsSettingsBusy(venue, openingId);
+        coordinator.EnsureSettingsLoaded(venue);
+        var settings = coordinator.GetSettings(venue);
+        var message = coordinator.GetSettingsMessage(venue);
+        var isBusy = coordinator.IsSettingsBusy(venue);
         if (!string.IsNullOrWhiteSpace(message))
             ImGui.TextWrapped(message);
         if (settings is null)
@@ -221,7 +188,7 @@ public sealed class PartyFinderTabRenderer(Plugin plugin)
 
         ImGui.BeginDisabled(isBusy);
         var enabled = draft.Enabled;
-        if (ImGui.Checkbox("Coordinate renewals for this opening", ref enabled))
+        if (ImGui.Checkbox("Coordinate Party Finder renewals", ref enabled))
             draft = draft with { Enabled = enabled };
 
         if (ImGui.BeginCombo("Renewal strategy", DevStrategyLabel(draft.Strategy)))
@@ -253,18 +220,15 @@ public sealed class PartyFinderTabRenderer(Plugin plugin)
         var notify = draft.NotifyAtVenue;
         if (ImGui.Checkbox("Remind Party Finder users to start when at the venue", ref notify))
             draft = draft with { NotifyAtVenue = notify };
-        ImGui.TextDisabled("From one hour before opening until closing.");
+        ImGui.TextWrapped("Remind once per character for each opening, from one hour before opening until closing.");
         devSettingsDraft = draft;
 
         ImGui.BeginDisabled(draft == settings);
-        if (ImGui.Button("Save Party Finder scheduling settings"))
-            coordinator.SaveSettings(venue, openingId, draft);
+        if (ImGui.Button("Save settings for all openings"))
+            coordinator.SaveSettings(venue, draft);
         ImGui.EndDisabled();
         ImGui.EndDisabled();
     }
-
-    private static string OpeningLabel(VenueConnectionConfiguration venue, OpeningPublicationOpeningSummary opening) =>
-        $"#{opening.OpeningId} — {VenueTimeZone.Format(venue, opening.OpensAt, "ddd yyyy-MM-dd HH:mm")}";
 
     private static string DevStrategyLabel(string strategyCode) =>
         DevStrategies.FirstOrDefault(strategy => strategy.Code == strategyCode).Label ?? strategyCode;
@@ -310,7 +274,6 @@ public sealed class PartyFinderTabRenderer(Plugin plugin)
             drafts.Clear();
             dirty.Clear();
             lastReceivedAt = null;
-            devSettingsOpeningId = null;
             savedDevSettings = null;
             devSettingsDraft = null;
         }

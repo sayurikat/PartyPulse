@@ -1,36 +1,47 @@
+using System.Linq;
 using System.Text;
 
-namespace PartyPulse.Windows;
+namespace PartyPulse.Services;
 
-internal static class DiscordChannelDisplayName
+internal static class DiscordNameFormatter
 {
-    public static string ToAsciiLetters(string? value)
+    public static string ForChannelOrRole(string? value) =>
+        ToAscii(value, lettersOnly: true) ?? "channel";
+
+    public static string? ForAnnouncement(string? nickname, string? displayName, string? username) =>
+        ToAscii(nickname, lettersOnly: false) ??
+        ToAscii(displayName, lettersOnly: false) ??
+        ToAscii(username, lettersOnly: false);
+
+    private static string? ToAscii(string? value, bool lettersOnly)
     {
         if (string.IsNullOrWhiteSpace(value))
-        {
-            return "channel";
-        }
+            return null;
 
         var normalized = value.Normalize(NormalizationForm.FormKD);
         var builder = new StringBuilder(normalized.Length);
         foreach (var character in normalized)
         {
-            if (character is >= 'a' and <= 'z')
+            if (char.IsAsciiLetter(character))
+            {
+                builder.Append(lettersOnly ? char.ToLowerInvariant(character) : character);
+            }
+            // Filter after normalization so even fullwidth slashes and game tags stay out of macros.
+            else if (!lettersOnly && (char.IsAsciiDigit(character) || character is ' ' or '.' or '_' or '-' or '\''))
             {
                 builder.Append(character);
-                continue;
             }
-
-            if (character is >= 'A' and <= 'Z')
+            else
             {
-                builder.Append((char)(character + ('a' - 'A')));
-                continue;
+                AppendLatinFallback(builder, character);
             }
-
-            AppendLatinFallback(builder, character);
         }
 
-        return builder.Length > 0 ? builder.ToString() : "channel";
+        if (lettersOnly)
+            return builder.Length > 0 ? builder.ToString() : null;
+
+        var name = builder.ToString().Trim();
+        return name.Any(char.IsAsciiLetterOrDigit) ? name : null;
     }
 
     private static void AppendLatinFallback(StringBuilder builder, char character)

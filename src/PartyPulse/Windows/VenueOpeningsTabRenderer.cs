@@ -38,6 +38,7 @@ public sealed class VenueOpeningsTabRenderer(Plugin plugin)
     private bool requestClosePopup;
 
     private long? selectedDjOpeningId;
+    private bool viewingPreviousLineup;
     private long? editingBookingId;
     private long selectedDjId;
     private string bookingStartsAtLocal = string.Empty;
@@ -142,6 +143,63 @@ public sealed class VenueOpeningsTabRenderer(Plugin plugin)
         DrawConfirmationPopups(venue, isBusy || djsBusy);
     }
 
+    private static VenueOpeningScheduleItem[] ScheduledOpenings(
+        VenueOpeningScheduleResponse view,
+        DateTimeOffset now) =>
+        view.Openings
+            .Where(value => !value.IsCancelled && value.ClosesAt > now)
+            .OrderBy(value => value.OpensAt)
+            .ThenBy(value => value.OpeningId)
+            .ToArray();
+
+    private static VenueOpeningScheduleItem? DrawOpeningSelector(
+        VenueConnectionConfiguration venue,
+        VenueOpeningScheduleResponse view,
+        long? selectedId,
+        bool isBusy,
+        VenueOpeningScheduleItem? previousLineup = null)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var openings = ScheduledOpenings(view, now);
+        if (openings.Length == 0)
+        {
+            ImGui.TextDisabled("No current or upcoming openings.");
+            return previousLineup;
+        }
+
+        var selected = previousLineup ??
+                       openings.FirstOrDefault(value => value.OpeningId == selectedId) ??
+                       openings[0];
+
+        string Label(VenueOpeningScheduleItem opening)
+        {
+            var state = opening.OpeningId == previousLineup?.OpeningId
+                ? "Previous"
+                : opening.OpensAt <= now ? "Open now" : "Upcoming";
+            var date = VenueTimeZone.Format(venue, opening.OpensAt, "ddd yyyy-MM-dd HH:mm");
+            return $"{state} - {date} - {opening.Title ?? opening.ThemeName ?? "Opening"} #{opening.OpeningId}";
+        }
+
+        ImGui.TextUnformatted("Opening");
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(-1);
+        ImGui.BeginDisabled(isBusy);
+        if (ImGui.BeginCombo("##Opening", Label(selected), ImGuiComboFlags.HeightLarge))
+        {
+            foreach (var opening in openings)
+            {
+                var isSelected = opening.OpeningId == selected.OpeningId;
+                if (ImGui.Selectable($"{Label(opening)}###opening-{opening.OpeningId}", isSelected))
+                    selected = opening;
+                if (isSelected)
+                    ImGui.SetItemDefaultFocus();
+            }
+            ImGui.EndCombo();
+        }
+        ImGui.EndDisabled();
+        return selected;
+    }
+
     private void DrawSelectedDjSchedule(
         VenueConnectionConfiguration venue,
         VenueOpeningScheduleResponse view,
@@ -150,37 +208,34 @@ public sealed class VenueOpeningsTabRenderer(Plugin plugin)
         DjViewResponse? djView,
         bool isBusy)
     {
-        if (selectedDjOpeningId is not { } openingId)
-        {
-            ImGui.TextDisabled("Choose DJs from an opening in Schedule or Previous openings.");
-            return;
-        }
-
-        var opening = view.Openings.FirstOrDefault(value => value.OpeningId == openingId);
-        IReadOnlyList<DjBookingSummary>? historicalBookings = null;
+        var previous = viewingPreviousLineup
+            ? historySnapshot.Openings.FirstOrDefault(value => value.OpeningId == selectedDjOpeningId)
+            : null;
+        var opening = DrawOpeningSelector(venue, view, selectedDjOpeningId, isBusy, previous);
+        if (opening?.OpeningId != selectedDjOpeningId || (viewingPreviousLineup && previous is null))
+            SelectDjOpening(opening?.OpeningId);
         if (opening is null)
-        {
-            opening = historySnapshot.Openings.FirstOrDefault(value => value.OpeningId == openingId);
-            if (opening is not null)
-            {
-                historicalBookings = historySnapshot.DjBookings
-                    .Where(value => value.OpeningId == openingId)
-                    .Select(value => djView?.Bookings.FirstOrDefault(current => current.BookingId == value.BookingId) ?? value)
-                    .OrderBy(value => value.StartsAt)
-                    .ThenBy(value => value.BookingId)
-                    .ToArray();
-            }
-        }
-
-        if (opening is not null)
-        {
-            DrawDjScheduleEditor(venue, opening, djSnapshot, isBusy, historicalBookings);
             return;
+
+        IReadOnlyList<DjBookingSummary>? historicalBookings = null;
+        if (viewingPreviousLineup)
+        {
+            historicalBookings = historySnapshot.DjBookings
+                .Where(value => value.OpeningId == opening.OpeningId)
+                .Select(value => djView?.Bookings.FirstOrDefault(current => current.BookingId == value.BookingId) ?? value)
+                .OrderBy(value => value.StartsAt)
+                .ThenBy(value => value.BookingId)
+                .ToArray();
         }
 
-        selectedDjOpeningId = null;
+        DrawDjScheduleEditor(venue, opening, djSnapshot, isBusy, historicalBookings);
+    }
+
+    private void SelectDjOpening(long? openingId, bool previous = false)
+    {
+        selectedDjOpeningId = openingId;
+        viewingPreviousLineup = previous;
         ClearBookingDraft();
-        ImGui.TextDisabled("The selected opening is no longer available.");
     }
 
     private void DrawSelectedPublication(
@@ -189,23 +244,20 @@ public sealed class VenueOpeningsTabRenderer(Plugin plugin)
         OpeningPublicationManagementSnapshot publicationSnapshot,
         bool isBusy)
     {
-        if (selectedPublicationOpeningId is not { } openingId)
-        {
-            ImGui.TextDisabled("Choose Publicity from an opening in Schedule.");
+        var opening = DrawOpeningSelector(venue, view, selectedPublicationOpeningId, isBusy);
+        if (opening?.OpeningId != selectedPublicationOpeningId)
+            SelectPublicationOpening(opening?.OpeningId);
+        if (opening is null)
             return;
-        }
+        DrawPublicationEditor(venue, opening, publicationSnapshot, isBusy);
+    }
 
-        var opening = view.Openings.FirstOrDefault(value => value.OpeningId == openingId);
-        if (opening is not null)
-        {
-            DrawPublicationEditor(venue, opening, publicationSnapshot, isBusy);
-            return;
-        }
-
-        selectedPublicationOpeningId = null;
+    private void SelectPublicationOpening(long? openingId)
+    {
+        selectedPublicationOpeningId = openingId;
         publicationDrafts.Clear();
         dirtyPublicationDrafts.Clear();
-        ImGui.TextDisabled("The selected opening is no longer available.");
+        publicationDraftReceivedAt = null;
     }
 
     private void DrawEditor(
@@ -395,11 +447,7 @@ public sealed class VenueOpeningsTabRenderer(Plugin plugin)
     {
         ImGui.TextUnformatted("Opening schedule");
         var now = DateTimeOffset.UtcNow;
-        var openings = view.Openings
-            .Where(value => !value.IsCancelled && value.ClosesAt > now)
-            .OrderBy(value => value.OpensAt)
-            .ThenBy(value => value.OpeningId)
-            .ToArray();
+        var openings = ScheduledOpenings(view, now);
 
         var flags = ImGuiTableFlags.Borders |
                     ImGuiTableFlags.RowBg |
@@ -456,17 +504,14 @@ public sealed class VenueOpeningsTabRenderer(Plugin plugin)
             {
                 if (ImGui.SmallButton("DJs"))
                 {
-                    selectedDjOpeningId = opening.OpeningId;
-                    InitializeBookingDraft(venue, opening, bookings, djView);
+                    SelectDjOpening(opening.OpeningId);
                     RequestedSubtab = MainSubtab.OpeningsDjs;
                 }
                 ImGui.SameLine();
             }
             if (ImGui.SmallButton("Publicity"))
             {
-                selectedPublicationOpeningId = opening.OpeningId;
-                publicationDraftReceivedAt = null;
-                dirtyPublicationDrafts.Clear();
+                SelectPublicationOpening(opening.OpeningId);
                 RequestedSubtab = MainSubtab.OpeningsPublications;
             }
             ImGui.SameLine();
@@ -575,8 +620,7 @@ public sealed class VenueOpeningsTabRenderer(Plugin plugin)
                 ImGui.BeginDisabled(isBusy || djView is null || bookingCount == 0);
                 if (ImGui.SmallButton($"View lineup ({bookingCount})##HistoryDjs{opening.OpeningId}"))
                 {
-                    selectedDjOpeningId = opening.OpeningId;
-                    ClearBookingDraft();
+                    SelectDjOpening(opening.OpeningId, previous: true);
                     RequestedSubtab = MainSubtab.OpeningsDjs;
                 }
                 ImGui.EndDisabled();
@@ -633,18 +677,22 @@ public sealed class VenueOpeningsTabRenderer(Plugin plugin)
             if (view.Djs.Count == 0)
                 ImGui.TextWrapped("Register at least one DJ in the DJs tab before adding an opening schedule.");
             else
+            {
+                if (selectedDjId == 0)
+                    InitializeBookingDraft(venue, opening, bookings, view);
+
+                ImGui.PushID($"DjBooking-{opening.OpeningId}");
                 DrawDjBookingEditor(venue, opening, bookings, view, isBusy);
+                ImGui.PopID();
+            }
         }
         else
         {
             ImGui.TextDisabled("You do not have permission to edit the opening DJ schedule.");
         }
 
-        if (ImGui.Button("Close DJ scheduler"))
-        {
-            selectedDjOpeningId = null;
-            ClearBookingDraft();
-        }
+        if (viewingPreviousLineup && ImGui.Button("Close previous lineup"))
+            SelectDjOpening(null);
 
         ImGui.Spacing();
         DrawDjBookingTable(venue, opening, bookings, view, isBusy, allowScheduleEditing);
@@ -1110,14 +1158,6 @@ public sealed class VenueOpeningsTabRenderer(Plugin plugin)
             }
         }
 
-        ImGui.Spacing();
-        if (ImGui.Button("Close publicity editor"))
-        {
-            selectedPublicationOpeningId = null;
-            publicationDrafts.Clear();
-            dirtyPublicationDrafts.Clear();
-            publicationDraftReceivedAt = null;
-        }
     }
 
     private void SyncPublicationDrafts(
@@ -1573,16 +1613,11 @@ public sealed class VenueOpeningsTabRenderer(Plugin plugin)
         editingOpeningId = null;
         pendingCancelOpeningId = null;
         pendingCloseOpeningId = null;
-        selectedDjOpeningId = null;
+        SelectDjOpening(null);
         pendingDeleteBookingId = null;
         pendingDeleteBookingOpeningId = null;
         pendingOpeningSuggestionAfter = null;
-        pendingBookingSuggestionAfter = null;
-        selectedPublicationOpeningId = null;
-        publicationDrafts.Clear();
-        dirtyPublicationDrafts.Clear();
-        publicationDraftReceivedAt = null;
-        ClearBookingDraft();
+        SelectPublicationOpening(null);
     }
 
     private static bool ValidateMacroText(

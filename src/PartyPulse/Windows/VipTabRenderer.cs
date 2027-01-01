@@ -1204,12 +1204,12 @@ public sealed class VipTabRenderer(Plugin plugin)
             ? "No Discord role"
             : previousRole is null
                 ? "Unavailable role"
-                : DiscordChannelDisplayName.ToAsciiLetters(previousRole.Name);
+                : DiscordNameFormatter.ForChannelOrRole(previousRole.Name);
         var selectedName = packageDiscordRoleId == 0
             ? "No Discord role"
             : selectedRole is null
                 ? "Unavailable role"
-                : DiscordChannelDisplayName.ToAsciiLetters(selectedRole.Name);
+                : DiscordNameFormatter.ForChannelOrRole(selectedRole.Name);
 
         ImGui.TextWrapped($"Discord role: {previousName} -> {selectedName}");
         if (packageDiscordRoleId > 0)
@@ -1294,7 +1294,7 @@ public sealed class VipTabRenderer(Plugin plugin)
         var preview = packageDiscordRoleId == 0
             ? "No Discord role"
             : selectedRole is not null
-                ? DiscordChannelDisplayName.ToAsciiLetters(selectedRole.Name)
+                ? DiscordNameFormatter.ForChannelOrRole(selectedRole.Name)
                 : "Stored role no longer available";
 
         ImGui.SetNextItemWidth(300 * ImGuiHelpers.GlobalScale);
@@ -1308,7 +1308,7 @@ public sealed class VipTabRenderer(Plugin plugin)
             foreach (var role in assignableRoles)
             {
                 if (ImGui.Selectable(
-                        $"{DiscordChannelDisplayName.ToAsciiLetters(role.Name)}##VipDiscordRole{role.RoleId}",
+                        $"{DiscordNameFormatter.ForChannelOrRole(role.Name)}##VipDiscordRole{role.RoleId}",
                         packageDiscordRoleId == role.RoleId))
                 {
                     packageDiscordRoleId = role.RoleId;

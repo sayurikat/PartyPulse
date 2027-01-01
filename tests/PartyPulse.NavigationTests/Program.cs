@@ -1,8 +1,9 @@
+using PartyPulse.Services;
 using PartyPulse.Windows;
 
 namespace PartyPulse.NavigationTests;
 
-internal static class Program
+internal static partial class Program
 {
     private static readonly MainSubtabDefinition[] DjsSubtabs =
     [
@@ -29,7 +30,38 @@ internal static class Program
             TargetBlockedMiniTabRestoresAutomatically,
             SelectingAnotherMiniTabCancelsTargetRestore,
             PermissionLossFallsBackWithoutTargetPlaceholder,
-            DefaultMiniTabsUseTwoRows,
+            MiniTabRowsMatchCatalog,
+            AccountantPrepayCoversOutstandingAndAddsSalaryOnce,
+            AccountantPrepayRejectsInvalidAmounts,
+            AccountantHistoryOrdersConfirmedBalanceChanges,
+            AccountantPeakTracksStaffShortfallsBetweenClubPayments,
+            AccountantDepositHistorySeparatesSalaryAndShortfall,
+            PendingAccountantPaymentsAreAccountSpecific,
+            OnlyPendingFinalizationsCanBecomeStale,
+            AccountantPaymentCreationChecksTheLatestAccount,
+            AccountantDropboxRequiresAnUnchangedPendingPayment,
+            AccountantBalancesExplainWhoHoldsTheGil,
+            WinnerAnnouncementsUsePlainDiscordNames,
+            WinnerAnnouncementsSkipUnusableNames,
+            WinnerAnnouncementsPreferNearbyLinkedCharacters,
+            WinnerAnnouncementsUseTheVipDefaultWhenAway,
+            WinnerAnnouncementsRequireOneVisibleVipMatch,
+            DiscordChannelsAndRolesKeepLowercaseLettersOnly,
+            GiftNavigationUsesIndependentGrants,
+            GiftBundleRequiresValidContents,
+            GiftBundleChecksStockByQuality,
+            GiftRecipientsUseNameAndHomeWorld,
+            GiftReceiptRequiresConfirmation,
+            GiftTellUsesConfirmedRecipient,
+            GiftExclusionIsReversible,
+            GiftCanOnlyChangeBeforeDelivery,
+            GiftRequestUsesLastAcknowledgedVersion,
+            GiftResponseRestoresPendingTrade,
+            GiftHistoryPreservesReceipts,
+            GiftResponseRejectsInvalidSession,
+            GiftResponseRejectsInvalidRecipients,
+            GiftOpeningChoicesMergeAndOrderSessions,
+            GiftOpeningRequiresLiveGreeterContext,
         };
 
         foreach (var test in tests)
@@ -37,7 +69,7 @@ internal static class Program
             test();
         }
 
-        Console.WriteLine($"Passed {tests.Length} PartyPulse navigation tests.");
+        Console.WriteLine($"Passed {tests.Length} PartyPulse tests.");
         return 0;
     }
 
@@ -197,7 +229,31 @@ internal static class Program
         AssertMini(MiniTabId.Settlements, "Settlements", MainPage.Finance, MainSubtab.FinanceSettlements, MiniTabCondition.PendingSettlement);
         AssertMini(MiniTabId.Macros, "Macros", MainPage.TimedMacros, MainSubtab.TimedMacrosRun, MiniTabCondition.None);
         AssertMini(MiniTabId.GiveawayWinners, "Winners", MainPage.Giveaways, MainSubtab.GiveawayWinners, MiniTabCondition.None);
-        Equal(17, MiniTabCatalog.Features.Length, nameof(MiniTabCatalogMatchesRequestedOperations));
+        AssertMini(MiniTabId.Gifts, "Gifts", MainPage.Gifts, MainSubtab.GiftsGive, MiniTabCondition.None);
+        Equal(18, MiniTabCatalog.Features.Length, nameof(MiniTabCatalogMatchesRequestedOperations));
+    }
+
+    private static void GiftNavigationUsesIndependentGrants()
+    {
+        const string test = nameof(GiftNavigationUsesIndependentGrants);
+        var profile = Guid.NewGuid();
+        var state = new MainWindowNavigationState();
+        var mini = MiniTabCatalog.Features.Single(definition => definition.Page == MainPage.Gifts);
+        var both = Visible(true, true);
+        Equal(2, both.Length, test);
+        Equal(new MainSubtabDefinition(MainSubtab.GiftsCreate, "Create"), both[0], test);
+        Equal(new MainSubtabDefinition(MainSubtab.GiftsGive, "Give"), both[1], test);
+        Equal(0, Visible(false, false).Length, test);
+        Equal(MainSubtab.GiftsCreate, Visible(true, false).Single().Id, test);
+        Equal(MainSubtab.GiftsGive, Visible(false, true).Single().Id, test);
+        False(GiftNavigation.CanOpen(mini.Subtab, true, false), test);
+        True(GiftNavigation.CanOpen(mini.Subtab, false, true), test);
+        state.Select(profile, MainPage.Gifts, MainSubtab.GiftsGive);
+        Equal(MainSubtab.GiftsCreate, state.Resolve(profile, MainPage.Gifts, Visible(true, false)).Id, test);
+        Equal(MainSubtab.GiftsGive, state.Resolve(profile, MainPage.Gifts, both).Id, test);
+
+        static MainSubtabDefinition[] Visible(bool create, bool give) =>
+            GiftNavigation.Subtabs.Where(tab => GiftNavigation.CanOpen(tab.Id, create, give)).ToArray();
     }
 
     private static void MiniTabMoveUsesPermittedNeighbors()
@@ -274,10 +330,34 @@ internal static class Program
         True(selected.MissingTargetTab is null, nameof(PermissionLossFallsBackWithoutTargetPlaceholder));
     }
 
-    private static void DefaultMiniTabsUseTwoRows()
+    private static void MiniTabRowsMatchCatalog()
     {
         var tabCount = MiniTabCatalog.Features.Length + 1;
-        Equal(2, MiniTabCatalog.GetRowCount(tabCount), nameof(DefaultMiniTabsUseTwoRows));
+        Equal(3, MiniTabCatalog.GetRowCount(tabCount), nameof(MiniTabRowsMatchCatalog));
+    }
+
+    private static void WinnerAnnouncementsUsePlainDiscordNames()
+    {
+        const string test = nameof(WinnerAnnouncementsUsePlainDiscordNames);
+        Equal("ChaosBun", DiscordNameFormatter.ForAnnouncement(@"@𝕮𝖍𝖆𝖔𝖘𝕭𝖚𝖓\~⛧", "Other", "user"), test);
+        Equal("Luna O'Neil-42", DiscordNameFormatter.ForAnnouncement(" Lúna O'Neil-42 ", null, "user"), test);
+        Equal("bun", DiscordNameFormatter.ForAnnouncement("ʙᴜɴ", null, "user"), test);
+        Equal("say t", DiscordNameFormatter.ForAnnouncement("／say ＜t＞\r\n\u2028\u2029", null, "user"), test);
+    }
+
+    private static void WinnerAnnouncementsSkipUnusableNames()
+    {
+        const string test = nameof(WinnerAnnouncementsSkipUnusableNames);
+        Equal("Mira", DiscordNameFormatter.ForAnnouncement("⛧", "Mira", "user"), test);
+        Equal("star.bun_42", DiscordNameFormatter.ForAnnouncement(null, "._-", "star.bun_42"), test);
+        True(DiscordNameFormatter.ForAnnouncement("⛧", " ", "___") is null, test);
+    }
+
+    private static void DiscordChannelsAndRolesKeepLowercaseLettersOnly()
+    {
+        const string test = nameof(DiscordChannelsAndRolesKeepLowercaseLettersOnly);
+        Equal("chaosbun", DiscordNameFormatter.ForChannelOrRole("𝕮𝖍𝖆𝖔𝖘 ʙᴜɴ-42"), test);
+        Equal("channel", DiscordNameFormatter.ForChannelOrRole("⛧"), test);
     }
 
     private static void AssertMini(
